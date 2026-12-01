@@ -10,6 +10,7 @@ import pytest
 from aiohttp import web
 
 from py import lora_manager
+from py.routes import output_routes
 
 
 class _DummyScanner:
@@ -108,6 +109,13 @@ async def test_lora_manager_lifecycle(monkeypatch: pytest.MonkeyPatch, tmp_path:
         "get",
         lambda key, default=None: str(example_images_root) if key == "example_images_path" else default,
     )
+
+    # The Outputs page serves /outputs_static from ComfyUI's output directory.
+    # Point it at a sandbox dir so the route registers the same way it does on
+    # a real install instead of depending on the repo having an ``output/``.
+    outputs_root = tmp_path / "outputs"
+    outputs_root.mkdir()
+    monkeypatch.setattr(output_routes, "_get_output_dir", lambda: str(outputs_root))
 
     loras_root = tmp_path / "loras"
     loras_root.mkdir()
