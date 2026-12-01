@@ -1,5 +1,6 @@
 <div class="controls">
-    {% if page_id != 'recipes' %}
+    {# Recipes and workflows have no exclusion concept, so they get no excluded-view banner. #}
+    {% if page_id not in ['recipes', 'workflows'] %}
     <div id="excludedViewBanner" class="excluded-view-banner hidden">
         <div class="excluded-view-banner__content">
             <div class="excluded-view-banner__title">
@@ -31,6 +32,10 @@
                         <option value="date:asc">{{ t('loras.controls.sort.dateAsc') }}</option>
                     </optgroup>
                     {% if page_id != 'recipes' %}
+                    <optgroup label="{{ t('loras.controls.sort.published') }}">
+                        <option value="published:desc">{{ t('loras.controls.sort.publishedDesc') }}</option>
+                        <option value="published:asc">{{ t('loras.controls.sort.publishedAsc') }}</option>
+                    </optgroup>
                     <optgroup label="{{ t('loras.controls.sort.size') }}">
                         <option value="size:desc">{{ t('loras.controls.sort.sizeDesc') }}</option>
                         <option value="size:asc">{{ t('loras.controls.sort.sizeAsc') }}</option>
@@ -95,7 +100,7 @@
             
             {% if page_id != 'recipes' %}
             <div class="control-group">
-                <button data-action="fetch" title="{{ t('loras.controls.fetch.title') }}"><span><span>{{ t('loras.controls.fetch.action') }}</span> <kbd class="shortcut-key">F</kbd></span></button>
+                <button data-action="fetch" title="{{ t('loras.controls.fetch.title') }}"><span>{{ t('loras.controls.fetch.action') }}</span></button>
             </div>
             <div class="control-group">
                 <button data-action="download" title="{{ t('loras.controls.download.title') }}">

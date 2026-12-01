@@ -9,6 +9,7 @@ import { bulkManager } from '../managers/BulkManager.js';
 import { NSFW_LEVELS, getBaseModelAbbreviation, getMatureBlurThreshold } from '../utils/constants.js';
 import { translate } from '../utils/i18nHelpers.js';
 import { handleUndoDelete } from '../utils/undoHelpers.js';
+import { isVideoPreviewUrl } from '../utils/mediaTypes.js';
 
 class RecipeCard {
     constructor(recipe, clickHandler) {
@@ -84,11 +85,12 @@ class RecipeCard {
         }
 
         const isDuplicatesMode = getCurrentPageState().duplicatesMode;
+        card.draggable = !isDuplicatesMode;
         const autoplayOnHover = state?.global?.settings?.autoplay_on_hover === true;
         const isFavorite = this.recipe.favorite === true;
 
         // Video preview logic
-        const isVideo = previewUrl.endsWith('.mp4') || previewUrl.endsWith('.webm');
+        const isVideo = isVideoPreviewUrl(previewUrl);
         const videoAttrs = [
             'controls',
             'muted',
@@ -111,26 +113,26 @@ class RecipeCard {
             card.classList.add('nsfw-content');
         }
 
-        // Determine NSFW warning text based on level
-        let nsfwText = "Mature Content";
+        // Determine NSFW warning text based on level (shared with model cards)
+        let nsfwText = translate('modelCard.nsfw.matureContent', {}, 'Mature Content');
         if (nsfwLevel >= NSFW_LEVELS.XXX) {
-            nsfwText = "XXX-rated Content";
+            nsfwText = translate('modelCard.nsfw.xxxRated', {}, 'XXX-rated Content');
         } else if (nsfwLevel >= NSFW_LEVELS.X) {
-            nsfwText = "X-rated Content";
+            nsfwText = translate('modelCard.nsfw.xRated', {}, 'X-rated Content');
         } else if (nsfwLevel >= NSFW_LEVELS.R) {
-            nsfwText = "R-rated Content";
+            nsfwText = translate('modelCard.nsfw.rRated', {}, 'R-rated Content');
         }
 
         card.innerHTML = `
             <div class="card-preview ${shouldBlur ? 'blurred' : ''}">
                 ${isVideo ?
                 `<video ${videoAttrs.join(' ')} style="pointer-events: none;"></video>` :
-                `<img src="${previewUrl}" alt="${this.recipe.title}">`
+                `<img src="${previewUrl}" alt="${this.recipe.title}" loading="lazy" decoding="async">`
             }
                 ${!isDuplicatesMode ? `
                 <div class="card-header">
                     ${shouldBlur ?
-                    `<button class="toggle-blur-btn" title="Toggle blur">
+                    `<button class="toggle-blur-btn" title="${translate('modelCard.actions.toggleBlur', {}, 'Toggle blur')}">
                           <i class="fas fa-eye"></i>
                       </button>` : ''}
                     <div class="card-header-info">
@@ -141,10 +143,10 @@ class RecipeCard {
                         </span>` : ''}
                     </div>
                     <div class="card-actions">
-                        <i class="${isFavorite ? 'fas fa-star favorite-active' : 'far fa-star'}" title="${isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}"></i>
-                        <i class="fas fa-share-alt" title="Share Recipe"></i>
-                        <i class="fas fa-paper-plane" title="Send Recipe to Workflow (Click: Append, Shift+Click: Replace)"></i>
-                        <i class="fas fa-trash" title="Delete Recipe"></i>
+                        <i class="${isFavorite ? 'fas fa-star favorite-active' : 'far fa-star'}" title="${isFavorite ? translate('modelCard.actions.removeFromFavorites', {}, 'Remove from favorites') : translate('modelCard.actions.addToFavorites', {}, 'Add to favorites')}"></i>
+                        <i class="fas fa-share-alt" title="${translate('recipes.actions.shareRecipe', {}, 'Share Recipe')}"></i>
+                        <i class="fas fa-paper-plane" title="${translate('recipes.actions.sendRecipeModes', {}, 'Send Recipe to Workflow (Click: Append, Shift+Click: Replace)')}"></i>
+                        <i class="fas fa-copy" title="${translate('recipes.actions.copyRecipeSyntax', {}, 'Copy Recipe Syntax')}"></i>
                     </div>
                 </div>
                 ` : ''}
@@ -152,7 +154,7 @@ class RecipeCard {
                     <div class="nsfw-overlay">
                         <div class="nsfw-warning">
                             <p>${nsfwText}</p>
-                            <button class="show-content-btn">Show</button>
+                            <button class="show-content-btn">${translate('modelCard.actions.show', {}, 'Show')}</button>
                         </div>
                     </div>
                 ` : ''}
@@ -171,10 +173,17 @@ class RecipeCard {
 
         this.attachEventListeners(card, isDuplicatesMode, shouldBlur);
 
-        // Add video auto-play on hover functionality if needed
         const videoElement = card.querySelector('video');
         if (videoElement) {
-            configureModelCardVideo(videoElement, autoplayOnHover);
+            if (isDuplicatesMode) {
+                videoElement.removeAttribute('controls');
+                videoElement.removeAttribute('autoplay');
+                videoElement.removeAttribute('data-autoplay');
+                videoElement.preload = 'metadata';
+                videoElement.src = videoElement.dataset.src;
+            } else {
+                configureModelCardVideo(videoElement, autoplayOnHover);
+            }
         }
 
         return card;
@@ -330,10 +339,10 @@ class RecipeCard {
                 this.sendRecipeToWorkflow(e.shiftKey);
             });
 
-            // Delete button click event - prevent propagation to card
-            card.querySelector('.fa-trash')?.addEventListener('click', (e) => {
+            // Copy recipe syntax button click event - prevent propagation to card
+            card.querySelector('.fa-copy')?.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.showDeleteConfirmation();
+                this.copyRecipeSyntax();
             });
         }
     }
@@ -400,6 +409,29 @@ class RecipeCard {
             console.error('Error sending recipe to workflow:', error);
             showToast('toast.recipes.sendError', {}, 'error');
         }
+    }
+
+    copyRecipeSyntax() {
+        // Get recipe ID
+        const recipeId = this.recipe.id;
+        if (!recipeId) {
+            showToast('toast.recipes.noRecipeId', {}, 'error');
+            return;
+        }
+
+        fetch(`/api/lm/recipe/${recipeId}/syntax`)
+            .then(response => response.json())
+            .then(data => {
+                if (data.success && data.syntax) {
+                    return copyToClipboard(data.syntax, 'Recipe syntax copied to clipboard');
+                } else {
+                    throw new Error(data.error || 'No syntax returned');
+                }
+            })
+            .catch(err => {
+                console.error('Failed to copy recipe syntax: ', err);
+                showToast('toast.recipes.copyFailed', { message: err.message }, 'error');
+            });
     }
 
     showDeleteConfirmation() {
@@ -475,12 +507,12 @@ export function showRecipeDeleteConfirmation(recipe) {
 
         // Create delete modal content
         const previewUrl = recipe.file_url || '/loras_static/images/no-preview.png';
-        const isVideo = previewUrl.endsWith('.mp4') || previewUrl.endsWith('.webm');
+        const isVideo = isVideoPreviewUrl(previewUrl);
 
         const deleteModalContent = `
             <div class="modal-content delete-modal-content">
-                <h2>Delete Recipe</h2>
-                <p class="delete-message">Are you sure you want to delete this recipe?</p>
+                <h2>${translate('loras.contextMenu.deleteRecipe', {}, 'Delete Recipe')}</h2>
+                <p class="delete-message">${translate('recipes.deleteModal.message', {}, 'Are you sure you want to delete this recipe?')}</p>
                 <div class="delete-model-info">
                     <div class="delete-preview">
                         ${isVideo ?
@@ -493,10 +525,10 @@ export function showRecipeDeleteConfirmation(recipe) {
                         <p>${translate('modals.deleteRecipe.recoverableWarning')}</p>
                     </div>
                 </div>
-                <p class="delete-note">Note: Deleting this recipe will not affect the LoRA files used in it.</p>
+                <p class="delete-note">${translate('recipes.deleteModal.note', {}, 'Deleting this recipe will not affect the LoRA files used in it.')}</p>
                 <div class="modal-actions">
-                    <button class="cancel-btn" onclick="closeDeleteModal()">Cancel</button>
-                    <button class="delete-btn" onclick="confirmDelete()">Delete</button>
+                    <button class="cancel-btn" onclick="closeDeleteModal()">${translate('common.actions.cancel', {}, 'Cancel')}</button>
+                    <button class="delete-btn" onclick="confirmDelete()">${translate('common.actions.delete', {}, 'Delete')}</button>
                 </div>
             </div>
         `;
@@ -506,7 +538,7 @@ export function showRecipeDeleteConfirmation(recipe) {
             // This is the onClose callback
             const deleteModal = document.getElementById('deleteModal');
             const deleteBtn = deleteModal.querySelector('.delete-btn');
-            deleteBtn.textContent = 'Delete';
+            deleteBtn.textContent = translate('common.actions.delete', {}, 'Delete');
             deleteBtn.disabled = false;
         });
 
@@ -546,7 +578,7 @@ function confirmRecipeDelete(recipe) {
     // Show loading state
     const deleteBtn = deleteModal.querySelector('.delete-btn');
     const originalText = deleteBtn.textContent;
-    deleteBtn.textContent = 'Deleting...';
+    deleteBtn.textContent = translate('recipes.deleteModal.deleting', {}, 'Deleting...');
     deleteBtn.disabled = true;
 
     // Call API to delete the recipe

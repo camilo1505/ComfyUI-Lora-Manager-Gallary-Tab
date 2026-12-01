@@ -9,16 +9,26 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, Union, cast
 
-from ..utils.models import BaseModelMetadata, autov3_from_civitai_files, quantization_from_civitai_files
+from ..utils.models import (
+    BaseModelMetadata,
+    autov3_from_civitai_files,
+    infer_quantization_source,
+    quantization_from_civitai_files,
+    resolve_quantization,
+    QUANTIZATION_SOURCE_CIVITAI,
+)
 from ..config import config
+from ..utils.constants import is_empty_placeholder_hash
 from ..utils.file_utils import find_preview_file, get_preview_extension, calculate_sha256, calculate_autov3
-from ..utils.gc_utils import schedule_refreeze_after_rebuild
-from ..utils.gguf_utils import detect_quantization
+from ..utils.gc_utils import schedule_refreeze, schedule_refreeze_after_rebuild
 from ..utils.metadata_manager import MetadataManager
 from ..utils.sidecar_paths import (
     get_metadata_path,
     get_preview_dir,
+    get_preview_path,
+    get_sidecar_base_name,
     get_sidecar_dir,
+    get_sidecar_root,
     is_centralized,
     resolve_centralized_dir_for_dir,
 )
@@ -64,6 +74,14 @@ WEIGHT_FILE_EXTENSIONS = frozenset(
     }
 )
 
+# Published-at backfill tuning. Sidecars are probed in small batches with an
+# event-loop yield between them, and a pass stops once it spends this many
+# seconds so a large library drains across successive "Date Published" sorts
+# instead of blocking one request for minutes. Whatever is left stays pending
+# and is retried on the next pass.
+PUBLISHED_AT_PROBE_BATCH_SIZE = 256
+PUBLISHED_AT_PROBE_TIME_BUDGET = 2.0
+
 
 def _is_excluded_dir(name: str) -> bool:
     """Return True when a directory entry must be skipped during model walks.
@@ -100,6 +118,8 @@ PAGE_TYPE_MAP = {
     'checkpoint': 'checkpoints',
     'embedding': 'embeddings',
     'other': 'other',
+    'workflow': 'workflows',
+    'wildcard': 'wildcards',
 }
 
 # Case-insensitive cache matching is a Windows-only safety net (NTFS treats
@@ -628,6 +648,7 @@ def _walk_root_for_reconcile(
     expected_folder_of: Callable[[str], str],
     walk_path: Optional[str] = None,
     unreachable: Optional[_UnreachablePaths] = None,
+    filename_filter: Optional[Callable[[str], bool]] = None,
 ) -> _RootWalkResult:
     """Walk one model root and classify every model file found.
 
@@ -709,6 +730,8 @@ def _walk_root_for_reconcile(
         for file in files:
             ext = os.path.splitext(file)[1].lower()
             if ext not in file_extensions:
+                continue
+            if filename_filter is not None and not filename_filter(file):
                 continue
 
             result.files_seen += 1
@@ -803,9 +826,40 @@ class CacheBuildResult:
     # (e.g. a persisted snapshot predating folder recording).
     all_folders: Optional[List[str]] = None
 
+
+@dataclass(frozen=True)
+class CollectedModelFile:
+    """One model file discovered by the pre-scan directory walk."""
+
+    file_path: str  # business path (forward slashes)
+    root_path: str
+    size: int
+
+
+@dataclass
+class CollectedScan:
+    """Outcome of the single pre-scan directory walk.
+
+    The walk records every model file (deduplicated by real path, with its
+    size for byte-weighted progress) and every directory under the model
+    roots, so the processing phase neither walks the tree again nor needs a
+    separate counting pass.
+    """
+
+    files: List[CollectedModelFile]
+    folders: List[str]
+    total_bytes: int
+
 class ModelScanner:
     """Base service for scanning and managing model files"""
-    
+
+    # Quantization describes weight precision, so only scanners whose library
+    # holds weight files can compute it. Non-weight libraries (workflows)
+    # override this so neither the scan-time pass nor the one-time backfill
+    # writes a meaningless state into their entries.
+    supports_quantization: bool = True
+    verify_hashes_on_scan: bool = False
+
     _instances = {}  # Dictionary to store instances by class
     _locks = {}  # Dictionary to store locks by class
     
@@ -852,6 +906,10 @@ class ModelScanner:
         self._hash_index = hash_index or ModelHashIndex()
         self._tags_count = {}  # Dictionary to store tag counts
         self._is_initializing = False  # Flag to track initialization state
+        # Last initialize_in_background failure (None when the last attempt
+        # succeeded or none ran yet); surfaced via /api/lm/init-status so the
+        # polling fallback sees the same error the WebSocket broadcast carried.
+        self._init_error: Optional[str] = None
         self._excluded_models = []  # List to track excluded models
         self._persistent_cache = get_persistent_cache()
         self._name_display_mode = self._resolve_name_display_mode()
@@ -866,6 +924,8 @@ class ModelScanner:
         self._deferred_persist_pending = False
         self._autov3_backfill_scheduled = False  # One-time AutoV3 backfill trigger per process
         self._quantization_backfill_scheduled = False  # One-time quantization backfill trigger per process
+        self._published_at_backfill_done = False
+        self._published_at_backfill_lock = asyncio.Lock()
         # Summary of the last incremental reconcile (see last_reconcile_summary)
         self._last_reconcile_summary: Optional[Dict[str, Any]] = None
         # Guard against concurrent all-folders backfill walks (cold fallback
@@ -947,6 +1007,8 @@ class ModelScanner:
         self._tags_count = {}
         self._excluded_models = []
         self._is_initializing = False
+        self._init_error = None
+        self._published_at_backfill_done = False
         self._name_display_mode = self._resolve_name_display_mode()
         self.bump_cache_version()
 
@@ -1000,7 +1062,7 @@ class ModelScanner:
             return None
 
         slim: Dict[str, Any] = {}
-        for key in ('id', 'modelId', 'name'):
+        for key in ('id', 'modelId', 'name', 'publishedAt'):
             value = civitai.get(key)
             if value not in (None, '', []):
                 slim[key] = value
@@ -1009,7 +1071,11 @@ class ModelScanner:
         if isinstance(creator, Mapping):
             username = creator.get('username')
             if username:
-                slim['creator'] = {'username': username}
+                creator_payload = {'username': username}
+                image = creator.get('image')
+                if isinstance(image, str) and image:
+                    creator_payload['image'] = image
+                slim['creator'] = creator_payload
 
         trained_words = civitai.get('trainedWords')
         if trained_words:
@@ -1101,6 +1167,12 @@ class ModelScanner:
         else:
             entry_quantization = get_value('quantization', None)
 
+        # Plain optional provenance tag ("content"/"civitai"/"manual"); no
+        # three-state contract. Absent on entries predating source tracking.
+        entry_quantization_source = get_value('quantization_source', None)
+        if not isinstance(entry_quantization_source, str) or not entry_quantization_source:
+            entry_quantization_source = None
+
         entry: Dict[str, Any] = {
             'file_path': normalized_path,
             # file_name is always stored WITHOUT extension (e.g. "OWSMianne_ANIMA_V1",
@@ -1116,6 +1188,7 @@ class ModelScanner:
             'sha256': (get_value('sha256', '') or '').lower(),
             'autov3': entry_autov3,
             'quantization': entry_quantization,
+            'quantization_source': entry_quantization_source,
             'base_model': get_value('base_model', '') or '',
             'preview_url': preview_url,
             'preview_nsfw_level': int(get_value('preview_nsfw_level', 0) or 0),
@@ -1181,6 +1254,37 @@ class ModelScanner:
         if hash_status:
             entry['hash_status'] = hash_status
 
+        # Workflow analysis fields (workflows only): copied through whenever
+        # the source carries them so the cache and API expose the parsed graph
+        # summary; other model types never define these keys.
+        for key in (
+            'workflow_format',
+            'node_count',
+            'node_classes',
+            'model_refs',
+            'civitai_refs',
+        ):
+            value = get_value(key, None)
+            if value is not None:
+                entry[key] = value
+
+        # Wildcard parsed-index fields (wildcards only): copied through whenever
+        # the source carries them so the cache and API expose the key/value
+        # index after a scan, import, or restart; other model types never
+        # define these keys.
+        for key in (
+            'wildcard_format',
+            'files',
+            'entries',
+            'errors',
+            'unsupported_files',
+            'entry_count',
+            'value_count',
+        ):
+            value = get_value(key, None)
+            if value is not None:
+                entry[key] = value
+
         return entry
 
     def _ensure_license_flags(self, entry: Dict[str, Any]) -> None:
@@ -1239,6 +1343,8 @@ class ModelScanner:
             
             # Set initializing flag to true
             self._is_initializing = True
+            # Clear any previous failure so a retry starts from a clean slate
+            self._init_error = None
             
             # Determine the page type based on model type
             page_type = self.page_type
@@ -1283,28 +1389,32 @@ class ModelScanner:
                 'pageType': page_type
             })
             
-            # Count files in a separate thread to avoid blocking
+            # Single pre-scan walk (in a thread): records both the file list
+            # the processing phase will consume and the total for progress.
             loop = asyncio.get_event_loop()
-            total_files = await loop.run_in_executor(
+            collected = await loop.run_in_executor(
                 None,  # Use default thread pool
-                self._count_model_files  # Run file counting in thread
+                self._collect_model_files,
             )
-            
+            total_files = len(collected.files)
+
             await ws_manager.broadcast_init_progress({
                 'stage': 'count_models',
                 'progress': 1, # Changed from 10 to 1
                 'details': f"Found {total_files} {self.model_type} files",
                 'scanner_type': self.model_type,
-                'pageType': page_type
+                'pageType': page_type,
+                'total': total_files,
+                'bytes_total': collected.total_bytes,
             })
-            
+
             start_time = time.time()
-            
+
             # Use thread pool to execute CPU-intensive operations with progress reporting
             scan_result: Optional[CacheBuildResult] = await loop.run_in_executor(
                 None,  # Use default thread pool
                 self._initialize_cache_sync,  # Run synchronous version in thread
-                total_files,  # Pass the total file count for progress reporting
+                collected,  # File list from the pre-scan walk
                 page_type  # Pass the page type for progress reporting
             )
 
@@ -1337,6 +1447,23 @@ class ModelScanner:
             
         except Exception as e:
             logger.error(f"{self.model_type.capitalize()} Scanner: Error initializing cache in background: {e}")
+            self._init_error = str(e)
+            # Surface the failure to the initialization page: without this
+            # broadcast clients would wait forever on a scan that already
+            # died (the page only reloads on a completion message).
+            try:
+                await ws_manager.broadcast_init_progress({
+                    'stage': 'error',
+                    'status': 'error',
+                    'progress': 0,
+                    'details': f"{self.model_type.capitalize()} cache initialization failed: {e}",
+                    'scanner_type': self.model_type,
+                    'pageType': self.page_type,
+                })
+            except Exception as broadcast_error:  # pragma: no cover - defensive guard
+                logger.error(
+                    f"{self.model_type.capitalize()} Scanner: Failed to broadcast initialization error: {broadcast_error}"
+                )
         finally:
             # Always clear the initializing flag when done
             self._is_initializing = False
@@ -1420,8 +1547,9 @@ class ModelScanner:
                 loop.create_task(self._run_autov3_backfill())
 
         # Same one-time scheduling for the quantization backfill (snapshots
-        # that predate the quantization column).
-        if not self._quantization_backfill_scheduled:
+        # that predate the quantization column). Only weight libraries have a
+        # quantization state to compute; workflows are graph documents.
+        if self.supports_quantization and not self._quantization_backfill_scheduled:
             self._quantization_backfill_scheduled = True
             try:
                 loop = asyncio.get_running_loop()
@@ -1581,6 +1709,197 @@ class ModelScanner:
                 bucket.append(path)
         return snapshot
 
+    @staticmethod
+    def _probe_published_at_chunk(
+        file_paths: Sequence[str],
+    ) -> Tuple[Dict[str, str], List[str]]:
+        """Read publication dates from one batch of model sidecars.
+
+        Returns the recovered dates plus every path that was read successfully
+        (a missing sidecar counts as read: it has nothing to recover). A
+        sidecar that cannot be read is left out, so a transient failure
+        (unmounted volume, permission error) is retried on a later pass instead
+        of being memoized as "no date".
+        """
+        values: Dict[str, str] = {}
+        checked: List[str] = []
+        for file_path in file_paths:
+            try:
+                metadata_path = get_metadata_path(file_path)
+            except Exception:
+                continue
+            try:
+                with open(metadata_path, "r", encoding="utf-8") as handle:
+                    payload = json.load(handle)
+            except FileNotFoundError:
+                # No sidecar at all: nothing can be recovered, but record the
+                # miss so the path is not probed again on every start.
+                checked.append(file_path)
+                continue
+            except (OSError, json.JSONDecodeError, TypeError):
+                continue
+            checked.append(file_path)
+            civitai = payload.get("civitai") if isinstance(payload, dict) else None
+            published_at = civitai.get("publishedAt") if isinstance(civitai, dict) else None
+            if isinstance(published_at, str) and published_at.strip():
+                values[file_path] = published_at
+        return values, checked
+
+    def _collect_published_at_pending(
+        self, raw_data: Sequence[Dict[str, Any]]
+    ) -> List[str]:
+        """Return models still missing a date that were never probed before."""
+        store = getattr(self, '_persistent_cache', None)
+        probed_paths: Set[str] = set()
+        if store is not None:
+            try:
+                probed_paths = store.load_published_at_probe_paths(self.model_type)
+            except Exception as exc:
+                logger.warning(
+                    "Published-at backfill: failed to load probes for %s: %s",
+                    self.model_type,
+                    exc,
+                )
+
+        pending: List[str] = []
+        for item in raw_data:
+            civitai = item.get("civitai")
+            published_at = civitai.get("publishedAt") if isinstance(civitai, dict) else None
+            if isinstance(published_at, str) and published_at.strip():
+                continue
+            file_path = item.get("file_path")
+            if not file_path or file_path in probed_paths:
+                continue
+            pending.append(file_path)
+        return pending
+
+    def _store_published_at_probes(self, file_paths: Sequence[str]) -> None:
+        store = getattr(self, '_persistent_cache', None)
+        if store is None or not file_paths:
+            return
+        try:
+            store.save_published_at_probes(self.model_type, file_paths)
+        except Exception as exc:
+            logger.warning(
+                "Published-at backfill: failed to persist probes for %s: %s",
+                self.model_type,
+                exc,
+            )
+
+    @staticmethod
+    def _index_items_by_path(
+        raw_data: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, Any]]:
+        return {
+            item["file_path"]: item
+            for item in raw_data
+            if item.get("file_path")
+        }
+
+    @staticmethod
+    def _apply_published_at_values(
+        items_by_path: Mapping[str, Dict[str, Any]], values: Mapping[str, str]
+    ) -> int:
+        updated = 0
+        for file_path, published_at in values.items():
+            item = items_by_path.get(file_path)
+            if item is None:
+                continue
+            civitai = item.get("civitai")
+            if not isinstance(civitai, dict):
+                civitai = {}
+                item["civitai"] = civitai
+            existing = civitai.get("publishedAt")
+            if isinstance(existing, str) and existing.strip():
+                continue
+            civitai["publishedAt"] = published_at
+            updated += 1
+        return updated
+
+    async def ensure_published_at_backfill(self) -> int:
+        """Backfill publication dates from local sidecars on the first published sort.
+
+        A sidecar without ``civitai.publishedAt`` is remembered in the
+        persistent cache, so each model is probed once instead of on every
+        process start. Reads run in small executor batches with an event-loop
+        yield between them, and a pass stops after a wall-clock budget: a large
+        library drains across successive published sorts rather than stalling
+        one request for minutes.
+        """
+        if self._published_at_backfill_done:
+            return 0
+
+        async with self._published_at_backfill_lock:
+            if self._published_at_backfill_done:
+                return 0
+
+            cache = await self.get_cached_data()
+            pending_paths = await asyncio.to_thread(
+                self._collect_published_at_pending, cache.raw_data
+            )
+            if not pending_paths:
+                self._published_at_backfill_done = True
+                return 0
+
+            deadline = time.monotonic() + PUBLISHED_AT_PROBE_TIME_BUDGET
+            updated = 0
+            remaining = len(pending_paths)
+            items_by_path: Optional[Dict[str, Dict[str, Any]]] = None
+
+            for start in range(0, len(pending_paths), PUBLISHED_AT_PROBE_BATCH_SIZE):
+                batch = pending_paths[start:start + PUBLISHED_AT_PROBE_BATCH_SIZE]
+                try:
+                    values, checked = await asyncio.to_thread(
+                        self._probe_published_at_chunk, batch
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Published-at backfill: sidecar probe failed for %s: %s",
+                        self.model_type,
+                        exc,
+                    )
+                    break
+
+                remaining -= len(checked)
+                negatives = [path for path in checked if path not in values]
+                if negatives:
+                    await asyncio.to_thread(self._store_published_at_probes, negatives)
+                if values:
+                    if items_by_path is None:
+                        items_by_path = await asyncio.to_thread(
+                            self._index_items_by_path, cache.raw_data
+                        )
+                    updated += self._apply_published_at_values(items_by_path, values)
+
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0)
+
+            if updated:
+                await cache.resort()
+                await self._persist_current_cache()
+                self.bump_cache_version()
+
+            if remaining <= 0:
+                self._published_at_backfill_done = True
+
+            if remaining > 0:
+                logger.info(
+                    "Published-at backfill: updated %d/%d models for %s (%d still pending)",
+                    updated,
+                    len(pending_paths),
+                    self.model_type,
+                    remaining,
+                )
+            else:
+                logger.info(
+                    "Published-at backfill: updated %d/%d models for %s",
+                    updated,
+                    len(pending_paths),
+                    self.model_type,
+                )
+            return updated
+
     async def _persist_current_cache(self, *, force: bool = False) -> None:
         if self._cache is None or not getattr(self, '_persistent_cache', None):
             return
@@ -1598,55 +1917,116 @@ class ModelScanner:
         )
         await self._save_persistent_cache(snapshot, force=force)
         await self._sync_download_history(snapshot.raw_data, source='scan')
-    def _count_model_files(self) -> int:
-        """Count all model files with supported extensions in all roots
+    def _collect_model_files(
+        self,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> CollectedScan:
+        """Walk every model root once and record what the scan must process.
 
-        Returns:
-            int: Total number of model files found
+        Single-pass synchronous walk (run it in a thread): collects every
+        model file with its size (for byte-weighted progress), deduplicated
+        by real path, plus every directory under the roots for the folder
+        tree. Replaces the former count-then-process double walk.
+
+        Args:
+            is_cancelled: Optional cancellation probe checked per directory.
         """
-        total_files = 0
-        visited_real_paths = set()
-        # The recipe library holds no model files; skip it so the progress
-        # estimate matches what the scan itself will walk.
+        files: List[CollectedModelFile] = []
+        folders: Set[str] = set()
+        visited_real_dirs: Set[str] = set()
+        seen_real_files: Set[str] = set()
+        # The recipe library holds no model files; skip it so the result
+        # matches what the scan itself is allowed to touch.
         recipes_dir_key = normalized_recipes_dir_key()
+
+        def collect_recursive(path: str, root_path: str) -> None:
+            if is_cancelled is not None and is_cancelled():
+                return
+            try:
+                real_path = os.path.realpath(path)
+                if real_path in visited_real_dirs:
+                    return
+                visited_real_dirs.add(real_path)
+
+                with os.scandir(path) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_file(follow_symlinks=True):
+                                ext = os.path.splitext(entry.name)[1].lower()
+                                if ext not in self.file_extensions:
+                                    continue
+                                if not self._is_indexable_filename(entry.name):
+                                    continue
+                                real_file_path = os.path.realpath(entry.path)
+                                if real_file_path in seen_real_files:
+                                    continue
+                                seen_real_files.add(real_file_path)
+                                try:
+                                    size = entry.stat(
+                                        follow_symlinks=True
+                                    ).st_size
+                                except OSError:
+                                    size = 0
+                                files.append(
+                                    CollectedModelFile(
+                                        file_path=entry.path.replace(
+                                            os.sep, "/"
+                                        ),
+                                        root_path=root_path,
+                                        size=size,
+                                    )
+                                )
+                            elif entry.is_dir(follow_symlinks=True):
+                                if _is_excluded_dir(entry.name):
+                                    continue
+                                if (
+                                    _dir_entry_key(path, entry.name)
+                                    == recipes_dir_key
+                                ):
+                                    continue
+                                # Record every directory (including empty
+                                # ones) so the folder tree can be served
+                                # without a live walk.
+                                rel_dir = os.path.relpath(
+                                    os.path.abspath(entry.path),
+                                    os.path.abspath(root_path),
+                                ).replace(os.path.sep, "/")
+                                if not _is_hidden_relative_path(rel_dir):
+                                    folders.add(rel_dir)
+                                collect_recursive(entry.path, root_path)
+                        except Exception as e:
+                            logger.error(
+                                f"Error collecting entry {entry.path}: {e}"
+                            )
+            except Exception as e:
+                logger.error(f"Error collecting files in {path}: {e}")
 
         for root_path in self.get_model_roots():
             if not os.path.exists(root_path):
                 continue
+            collect_recursive(root_path, root_path)
 
-            def count_recursive(path):
-                nonlocal total_files
-                try:
-                    real_path = os.path.realpath(path)
-                    if real_path in visited_real_paths:
-                        return
-                    visited_real_paths.add(real_path)
+        return CollectedScan(
+            files=files,
+            folders=sorted(folders, key=lambda x: x.lower()),
+            total_bytes=sum(item.size for item in files),
+        )
 
-                    with os.scandir(path) as it:
-                        for entry in it:
-                            try:
-                                if entry.is_file(follow_symlinks=True):
-                                    ext = os.path.splitext(entry.name)[1].lower()
-                                    if ext in self.file_extensions:
-                                        total_files += 1
-                                elif entry.is_dir(follow_symlinks=True):
-                                    if _is_excluded_dir(entry.name):
-                                        continue
-                                    if _dir_entry_key(path, entry.name) == recipes_dir_key:
-                                        continue
-                                    count_recursive(entry.path)
-                            except Exception as e:
-                                logger.error(f"Error counting files in entry {entry.path}: {e}")
-                except Exception as e:
-                    logger.error(f"Error counting files in {path}: {e}")
-            
-            count_recursive(root_path)
-        
-        return total_files
-    
-    def _initialize_cache_sync(self, total_files: int = 0, page_type: str = 'loras') -> Optional[CacheBuildResult]:
+    def _count_model_files(self) -> int:
+        """Count all model files with supported extensions in all roots.
+
+        Thin wrapper over :meth:`_collect_model_files` kept for callers that
+        only need the count.
+
+        Returns:
+            int: Total number of model files found
+        """
+        return len(self._collect_model_files().files)
+
+    def _initialize_cache_sync(self, collected: CollectedScan, page_type: str = 'loras') -> Optional[CacheBuildResult]:
         """Synchronous version of cache initialization for thread pool execution"""
 
+        total_files = len(collected.files)
         loop = asyncio.new_event_loop()
         try:
             asyncio.set_event_loop(loop)
@@ -1654,14 +2034,27 @@ class ModelScanner:
             last_progress_time = time.time()
             last_progress_percent = 0
 
-            async def progress_callback(processed_files: int, expected_total: int, current_name: str = '') -> None:
+            async def progress_callback(
+                processed_files: int,
+                expected_total: int,
+                current_name: str = '',
+                bytes_done: int = 0,
+                total_bytes: int = 0,
+            ) -> None:
                 nonlocal last_progress_time, last_progress_percent
 
                 if expected_total <= 0:
                     return
 
                 current_time = time.time()
-                progress_percent = min(99, int(1 + (processed_files / expected_total) * 98))
+                # Weight progress by bytes: a 7 GB LoRA and a 100 KB embedding
+                # must not move the bar by the same amount. Fall back to file
+                # counts when sizes are unavailable (all-zero library).
+                if total_bytes > 0:
+                    ratio = bytes_done / total_bytes
+                else:
+                    ratio = processed_files / expected_total
+                progress_percent = min(99, int(1 + ratio * 98))
 
                 if progress_percent <= last_progress_percent:
                     return
@@ -1677,12 +2070,18 @@ class ModelScanner:
                     'progress': progress_percent,
                     'details': f"Processing {self.model_type} files: {processed_files}/{expected_total}",
                     'scanner_type': self.model_type,
-                    'pageType': page_type
+                    'pageType': page_type,
+                    # Structured progress: the initialization page consumes
+                    # these fields directly instead of parsing `details`.
+                    'processed': processed_files,
+                    'total': expected_total,
+                    'bytes_done': bytes_done,
+                    'bytes_total': total_bytes,
                 })
 
             return loop.run_until_complete(
                 self._gather_model_data(
-                    total_files=total_files,
+                    collected=collected,
                     progress_callback=progress_callback
                 )
             )
@@ -1718,7 +2117,10 @@ class ModelScanner:
 
         # If force refresh is requested, initialize the cache directly
         if force_refresh:
-            if rebuild_cache:
+            # A reconcile diffs against the existing cache; when there is no
+            # cache yet (e.g. a scan fired while background initialization is
+            # still deferred), a full initialization is the only option.
+            if rebuild_cache or self._cache is None:
                 self._last_reconcile_summary = None
                 await self._initialize_cache()
             else:
@@ -1841,24 +2243,41 @@ class ModelScanner:
             # This ensures that any new symlink mappings are correctly picked up.
             config.rebuild_symlink_cache()
 
-            # Count files in a thread so the event loop stays responsive
+            # Single pre-scan walk (in a thread): records both the file list
+            # the processing phase will consume and the total for progress.
             loop = asyncio.get_running_loop()
-            total_files = await loop.run_in_executor(None, self._count_model_files)
+            collected = await loop.run_in_executor(
+                None, self._collect_model_files, self.is_cancelled
+            )
+            total_files = len(collected.files)
             await self._broadcast_scan_progress(
                 'processing', 'count_models', 1, True,
                 processed=0, total=total_files,
+                bytes_total=collected.total_bytes,
             )
 
             last_progress_time = time.time()
 
-            async def progress_callback(processed_files: int, expected_total: int, current_name: str = '') -> None:
+            async def progress_callback(
+                processed_files: int,
+                expected_total: int,
+                current_name: str = '',
+                bytes_done: int = 0,
+                total_bytes: int = 0,
+            ) -> None:
                 nonlocal last_progress_time, last_progress_percent
 
                 if expected_total <= 0:
                     return
 
                 current_time = time.time()
-                progress_percent = min(99, int(1 + (processed_files / expected_total) * 98))
+                # Byte-weighted progress (see _initialize_cache_sync); fall
+                # back to file counts when sizes are unavailable.
+                if total_bytes > 0:
+                    ratio = bytes_done / total_bytes
+                else:
+                    ratio = processed_files / expected_total
+                progress_percent = min(99, int(1 + ratio * 98))
 
                 if progress_percent <= last_progress_percent:
                     return
@@ -1872,12 +2291,13 @@ class ModelScanner:
                 await self._broadcast_scan_progress(
                     'processing', 'process_models', progress_percent, True,
                     processed=processed_files, total=expected_total,
+                    bytes_done=bytes_done, bytes_total=total_bytes,
                     current_name=current_name,
                 )
 
             # Scan for new data
             scan_result = await self._gather_model_data(
-                total_files=total_files,
+                collected=collected,
                 progress_callback=progress_callback,
             )
             if not self.is_cancelled():
@@ -2118,6 +2538,72 @@ class ModelScanner:
                     # This is a new file to process
                     new_files.append(file_path)
 
+            # Determine missing files before processing additions so a new path
+            # can be matched back to the cache entry of an externally moved model.
+            # Scoped scans only remove inside their scope. A full-library refresh
+            # also drops rows left under roots removed from the configuration,
+            # while configured-but-unreadable roots remain protected below.
+            missing_files: Set[str] = set()
+            full_library_reconcile = scope is None or (
+                scope.roots is None and scope.folder is None
+            )
+            for path in cached_paths - found_paths:
+                in_scope = any(
+                    _path_matches_prefix(path, prefix)
+                    for _root, prefix in scope_prefixes
+                )
+                if not in_scope:
+                    protected_by_configured_root = any(
+                        _path_matches_prefix(path, _scope_prefix(root, None))
+                        for root in configured_only
+                    )
+                    if full_library_reconcile and not protected_by_configured_root:
+                        missing_files.add(path)
+                    continue
+                unreachable_prefix = unreachable.match(path)
+                if unreachable_prefix is not None:
+                    unreachable.record_kept(unreachable_prefix)
+                    continue
+                missing_files.add(path)
+
+            missing_by_size: Dict[int, List[Dict[str, Any]]] = {}
+            for path in missing_files:
+                entry = path_to_item[path]
+                sha_value = (entry.get("sha256") or "").lower()
+                if (
+                    not sha_value
+                    or is_empty_placeholder_hash(sha_value)
+                    or entry.get("hash_status", "completed") != "completed"
+                ):
+                    continue
+                try:
+                    size = int(entry.get("size") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if size > 0:
+                    missing_by_size.setdefault(size, []).append(entry)
+            matched_missing_paths: Set[str] = set()
+            sidecar_cleanup_dirs: Set[str] = set()
+            if new_files and missing_files and is_centralized():
+                directory_move_pairs = self._match_directory_move_pairs(
+                    new_files,
+                    missing_files,
+                    path_to_item,
+                )
+                for entry, new_path in directory_move_pairs:
+                    old_path = str(entry.get("file_path") or "")
+                    if await self._relocate_cached_sidecar(
+                        entry,
+                        new_path,
+                        cleanup_dirs=sidecar_cleanup_dirs,
+                    ):
+                        matched_missing_paths.add(old_path)
+                        logger.info(
+                            "Reconciled externally moved model %s -> %s",
+                            old_path,
+                            new_path,
+                        )
+
             # Process new files in batches
             total_added = 0
             if new_files:
@@ -2145,7 +2631,22 @@ class ModelScanner:
                                     break
                             
                             if root_path:
-                                model_data = await self._process_model_file(path, root_path)
+                                precomputed_sha256 = await self._recover_moved_model_sidecar(
+                                    path,
+                                    candidates_by_size=missing_by_size,
+                                    matched_paths=matched_missing_paths,
+                                    cleanup_dirs=sidecar_cleanup_dirs,
+                                )
+                                process_kwargs = (
+                                    {"precomputed_sha256": precomputed_sha256}
+                                    if precomputed_sha256
+                                    else {}
+                                )
+                                model_data = await self._process_model_file(
+                                    path,
+                                    root_path,
+                                    **process_kwargs,
+                                )
                                 if model_data:
                                     model_data = self.adjust_cached_entry(dict(model_data))
                                     if not model_data:
@@ -2206,6 +2707,8 @@ class ModelScanner:
                                 elapsed_seconds=time.time() - start_time,
                             )
                             return
+
+            self._prune_relocated_sidecar_dirs(sidecar_cleanup_dirs)
 
             # Repair rows whose file_name drifted from the file on disk. Only
             # mismatching entries are re-read here, so a clean library never
@@ -2275,21 +2778,6 @@ class ModelScanner:
                     total_folder_repaired,
                 )
 
-            # Find missing files (in cache but not in filesystem). Only paths
-            # inside this scan's scope are candidates, and paths the walk could
-            # not read are kept and reported instead of being removed.
-            missing_files: Set[str] = set()
-            for path in cached_paths - found_paths:
-                if not any(
-                    _path_matches_prefix(path, prefix)
-                    for _root, prefix in scope_prefixes
-                ):
-                    continue
-                unreachable_prefix = unreachable.match(path)
-                if unreachable_prefix is not None:
-                    unreachable.record_kept(unreachable_prefix)
-                    continue
-                missing_files.add(path)
             total_removed = 0
             
             if missing_files:
@@ -2439,6 +2927,10 @@ class ModelScanner:
                 elapsed_seconds=time.time() - start_time,
                 **summary,
             )
+            if total_added > 0 or total_removed > 0:
+                # Reconcile-added entries are GC-tracked again; re-freeze
+                # once the follow-up work settles (issue #1161).
+                schedule_refreeze(f"{self.model_type} cache reconcile")
             return summary
         except Exception as e:
             logger.error(f"{self.model_type.capitalize()} Scanner: Error reconciling cache: {e}", exc_info=True)
@@ -2547,6 +3039,7 @@ class ModelScanner:
                     report_progress=report_progress,
                     expected_folder_of=expected_folder_of,
                     unreachable=unreachable,
+                    filename_filter=self._is_indexable_filename,
                 )
             finally:
                 tracker.finish_root(root_path)
@@ -2627,6 +3120,27 @@ class ModelScanner:
     def get_model_roots(self) -> List[str]:
         """Get model root directories"""
         raise NotImplementedError("Subclasses must implement get_model_roots")
+
+    def is_file_path_available(self, file_path: str) -> bool:
+        """Return whether *file_path* sits under a currently reachable root.
+
+        Pure in-memory check: the live root list was filled when the library
+        was admitted, so a switched-off drive answers ``False`` without a
+        ``stat()`` that can block for seconds on a dead network share. A drive
+        plugged in after startup is admitted by :meth:`refresh_model_roots`
+        (run by the refresh menu and by scans), so this follows the same
+        "reachable" definition as the refresh scope list.
+        """
+        if not file_path:
+            return False
+        candidate = normalize_root_identity(file_path)
+        if not candidate:
+            return False
+        for root in self.get_model_roots():
+            prefix = _normalized_root_prefix(root)
+            if prefix and candidate.startswith(prefix):
+                return True
+        return False
 
     async def get_all_folders(self) -> List[str]:
         """Return every known directory under the model roots.
@@ -3218,9 +3732,18 @@ class ModelScanner:
 
         return sorted(discovered, key=lambda x: x.lower())
     
-    async def _create_default_metadata(self, file_path: str) -> Optional[BaseModelMetadata]:
+    async def _create_default_metadata(
+        self,
+        file_path: str,
+        *,
+        precomputed_sha256: Optional[str] = None,
+    ) -> Optional[BaseModelMetadata]:
         """Get model file info and metadata (extensible for different model types)"""
-        return await MetadataManager.create_default_metadata(file_path, self.model_class)
+        return await MetadataManager.create_default_metadata(
+            file_path,
+            self.model_class,
+            precomputed_sha256=precomputed_sha256,
+        )
     
     def _calculate_folder(self, file_path: str, roots: Optional[List[str]] = None) -> str:
         """Return the library-relative folder holding *file_path*.
@@ -3263,6 +3786,37 @@ class ModelScanner:
     def adjust_metadata(self, metadata, file_path, root_path):
         """Hook for subclasses: adjust metadata during scanning"""
         return metadata
+
+    def _apply_location_sub_type(self, metadata, file_path: str) -> Optional[str]:
+        """Set the location-derived sub_type on *metadata*, returning it.
+
+        ``checkpoint`` and ``other`` scanners derive ``sub_type`` from the
+        root that holds the file, and that value is authoritative over
+        whatever a sidecar recorded: older versions could leave a stale value,
+        a cross-root move changes it, and CivitAI labels a UNet-only file
+        "Checkpoint". Returns ``None`` for scanners without location-derived
+        sub-types (LoRA, embedding, workflow).
+        """
+        resolved = self.resolve_sub_type_for_path(file_path)
+        if resolved and isinstance(metadata, BaseModelMetadata):
+            metadata.sub_type = resolved
+        return resolved
+
+    def _log_metadata_creation_failure(self, file_path: str) -> None:
+        """Log a model that could not be converted into a cache entry."""
+
+        logger.warning(
+            "Skipping model %s: metadata could not be created", file_path
+        )
+
+    def _is_indexable_filename(self, filename: str) -> bool:
+        """Hook for subclasses: whether a matching-extension file is indexable.
+
+        Scanners whose extension set collides with sidecar formats (e.g. the
+        workflow scanner's ``.json`` vs ``.metadata.json``) override this to
+        keep sidecars out of the library walk.
+        """
+        return True
 
     def adjust_cached_entry(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         """Hook for subclasses: adjust entries loaded from the persisted cache."""
@@ -3316,13 +3870,290 @@ class ModelScanner:
 
         return None
 
+    @staticmethod
+    def _find_cached_sidecar_path(entry: Mapping[str, Any]) -> Optional[str]:
+        old_path = str(entry.get("file_path") or "")
+        if not old_path:
+            return None
+
+        metadata_path = get_metadata_path(old_path)
+        candidates = [metadata_path]
+        preview_url = str(entry.get("preview_url") or "")
+        if preview_url:
+            candidates.append(
+                os.path.join(
+                    os.path.dirname(preview_url),
+                    os.path.basename(metadata_path),
+                )
+            )
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    async def _relocate_cached_sidecar(
+        self,
+        entry: Mapping[str, Any],
+        new_path: str,
+        *,
+        cleanup_dirs: Optional[Set[str]] = None,
+    ) -> bool:
+        old_path = str(entry.get("file_path") or "")
+        source_metadata = self._find_cached_sidecar_path(entry)
+        if not old_path or not source_metadata:
+            return False
+
+        target_metadata = get_metadata_path(new_path)
+        if os.path.exists(target_metadata):
+            return False
+
+        source_base = get_sidecar_base_name(old_path)
+        target_base = get_sidecar_base_name(new_path)
+        source_dir = os.path.dirname(source_metadata)
+        assets: List[Tuple[str, str]] = [(source_metadata, target_metadata)]
+        try:
+            for filename in os.listdir(source_dir):
+                if (
+                    filename == os.path.basename(source_metadata)
+                    or not filename.startswith(source_base + ".")
+                    or filename.endswith(".civitai.info")
+                    or filename.endswith(".tmp")
+                ):
+                    continue
+                source_asset = os.path.join(source_dir, filename)
+                if not os.path.isfile(source_asset):
+                    continue
+                suffix = filename[len(source_base):]
+                assets.append((source_asset, os.path.join(
+                    os.path.dirname(target_metadata),
+                    target_base + suffix,
+                )))
+        except OSError as exc:
+            logger.warning("Cannot enumerate moved model sidecars for %s: %s", old_path, exc)
+            return False
+
+        copied: List[Tuple[str, str]] = []
+        temporary_paths: List[str] = []
+        try:
+            os.makedirs(os.path.dirname(target_metadata), exist_ok=True)
+            for source_asset, target_asset in assets:
+                if os.path.exists(target_asset):
+                    continue
+                temporary = target_asset + ".tmp"
+                temporary_paths.append(temporary)
+                shutil.copy2(os.path.abspath(source_asset), os.path.abspath(temporary))
+                os.replace(os.path.abspath(temporary), os.path.abspath(target_asset))
+                temporary_paths.remove(temporary)
+                copied.append((source_asset, target_asset))
+
+            metadata = await self._update_metadata_paths(target_metadata, new_path)
+            if metadata is None:
+                raise ValueError("could not update relocated metadata")
+        except Exception as exc:
+            logger.warning(
+                "Cannot relocate sidecar metadata %s -> %s: %s",
+                source_metadata,
+                target_metadata,
+                exc,
+            )
+            for temporary in temporary_paths:
+                with suppress(OSError):
+                    os.remove(os.path.abspath(temporary))
+            for _source_asset, target_asset in copied:
+                with suppress(OSError):
+                    os.remove(os.path.abspath(target_asset))
+            return False
+
+        for source_asset, _target_asset in copied:
+            try:
+                os.remove(os.path.abspath(source_asset))
+            except OSError as exc:
+                logger.warning("Cannot remove old sidecar asset %s: %s", source_asset, exc)
+        if cleanup_dirs is not None:
+            cleanup_dirs.add(source_dir)
+        return True
+
+    @staticmethod
+    def _prune_relocated_sidecar_dirs(source_dirs: Set[str]) -> None:
+        sidecar_root = get_sidecar_root()
+        if not sidecar_root or not source_dirs:
+            return
+
+        root = os.path.abspath(sidecar_root)
+        root_key = os.path.normcase(root)
+        candidates: Set[str] = set()
+        for source_dir in source_dirs:
+            current = os.path.abspath(source_dir)
+            while os.path.normcase(current) != root_key:
+                try:
+                    contained = os.path.normcase(
+                        os.path.commonpath([root, current])
+                    ) == root_key
+                except ValueError:
+                    contained = False
+                if not contained:
+                    break
+                candidates.add(current)
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+
+        for directory in sorted(candidates, key=len, reverse=True):
+            try:
+                os.rmdir(directory)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _directory_move_parts(path: str) -> Tuple[str, str]:
+        directory, _separator, filename = path.replace("\\", "/").rpartition("/")
+        return os.path.normcase(directory), os.path.normcase(filename)
+
+    def _match_directory_move_pairs(
+        self,
+        new_files: Sequence[str],
+        missing_files: Set[str],
+        path_to_item: Mapping[str, Dict[str, Any]],
+    ) -> List[Tuple[Dict[str, Any], str]]:
+        """Match moved directories by identical filename/size sets, without hashing."""
+        old_signatures: Dict[str, Dict[str, int]] = {}
+        old_entries: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        old_names: Set[str] = set()
+        for path in sorted(missing_files):
+            directory, filename = self._directory_move_parts(path)
+            try:
+                size = int(path_to_item[path].get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            old_signatures.setdefault(directory, {})[filename] = size if size > 0 else -1
+            old_entries.setdefault(directory, {})[filename] = path_to_item[path]
+            old_names.add(filename)
+
+        new_signatures: Dict[str, Dict[str, int]] = {}
+        new_paths: Dict[str, Dict[str, str]] = {}
+        for path in new_files:
+            directory, filename = self._directory_move_parts(path)
+            new_paths.setdefault(directory, {})[filename] = path
+            if filename not in old_names:
+                size = -1
+            else:
+                try:
+                    size = os.path.getsize(os.path.realpath(path))
+                except OSError:
+                    size = -1
+            new_signatures.setdefault(directory, {})[filename] = size
+
+        candidates: Dict[str, List[str]] = {}
+        for new_directory, signature in new_signatures.items():
+            if any(size <= 0 for size in signature.values()):
+                continue
+            matches = [
+                old_directory
+                for old_directory, old_signature in old_signatures.items()
+                if old_directory != new_directory and old_signature == signature
+            ]
+            if matches:
+                candidates[new_directory] = matches
+
+        singular_matches = {
+            new_directory: matches[0]
+            for new_directory, matches in candidates.items()
+            if len(matches) == 1
+        }
+        old_directory_counts: Dict[str, int] = {}
+        for old_directory in singular_matches.values():
+            old_directory_counts[old_directory] = old_directory_counts.get(old_directory, 0) + 1
+
+        pairs: List[Tuple[Dict[str, Any], str]] = []
+        for new_directory, old_directory in singular_matches.items():
+            if old_directory_counts[old_directory] != 1:
+                continue
+            for filename, new_path in new_paths[new_directory].items():
+                pairs.append((old_entries[old_directory][filename], new_path))
+        return pairs
+
+    async def _recover_moved_model_sidecar(
+        self,
+        file_path: str,
+        *,
+        candidates_by_size: Mapping[int, List[Dict[str, Any]]],
+        matched_paths: Set[str],
+        cleanup_dirs: Optional[Set[str]] = None,
+    ) -> Optional[str]:
+        """Relocate a uniquely matching cached sidecar and return the file hash."""
+        if not candidates_by_size or not is_centralized():
+            return None
+        if os.path.exists(get_metadata_path(file_path)):
+            return None
+
+        try:
+            real_path = os.path.realpath(file_path)
+            size = os.path.getsize(real_path)
+        except OSError:
+            return None
+        candidates = [
+            entry
+            for entry in candidates_by_size.get(size, [])
+            if entry.get("file_path") not in matched_paths
+        ]
+        if not candidates:
+            return None
+
+        sha256 = await calculate_sha256(real_path)
+        if not sha256 or is_empty_placeholder_hash(sha256):
+            return None
+        normalized_sha = sha256.lower()
+        matches = [
+            entry
+            for entry in candidates
+            if (entry.get("sha256") or "").lower() == normalized_sha
+        ]
+        if len(matches) != 1:
+            return normalized_sha
+
+        old_path = str(matches[0].get("file_path") or "")
+        if await self._relocate_cached_sidecar(
+            matches[0],
+            file_path,
+            cleanup_dirs=cleanup_dirs,
+        ):
+            matched_paths.add(old_path)
+            logger.info(
+                "Reconciled externally moved model %s -> %s",
+                old_path,
+                file_path,
+            )
+        return normalized_sha
+
+    @staticmethod
+    def _recover_preview_url(file_path: str) -> str:
+        """Return the on-disk preview path for *file_path*, or "" when absent.
+
+        The lookup mirrors the one the creation paths use, so a sidecar that
+        lost its ``preview_url`` is repaired to exactly the value a fresh scan
+        would have recorded.
+        """
+
+        try:
+            if not os.path.exists(file_path):
+                return ""
+            found = find_preview_file(
+                get_sidecar_base_name(file_path), get_preview_dir(file_path)
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("Preview recovery failed for %s: %s", file_path, exc)
+            return ""
+        return (found or "").replace(os.sep, "/")
+
     async def _process_model_file(
         self,
         file_path: str,
         root_path: str,
         *,
         hash_index: Optional[ModelHashIndex] = None,
-        excluded_models: Optional[List[str]] = None
+        excluded_models: Optional[List[str]] = None,
+        precomputed_sha256: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Process a single model file and return its metadata"""
         hash_index = hash_index or self._hash_index
@@ -3331,6 +4162,19 @@ class ModelScanner:
         # Belt-and-braces: staged files must never become library entries even
         # if a caller invokes this method directly with a staging path.
         if _is_pending_delete_path(file_path):
+            return None
+
+        # A zero-byte file is not a model. Hashing it yields the empty-string
+        # SHA256, which is shared by every unread/unfinished file: the library
+        # would show one bogus duplicate group and every member would resolve
+        # to the same polluted remote entry (issue #1162). Leave it unmanaged;
+        # a later scan picks it up once the file has content.
+        try:
+            if os.path.getsize(file_path) == 0:
+                logger.debug("Skipping empty model file: %s", file_path)
+                return None
+        except OSError as exc:
+            logger.debug("Skipping unreadable model file %s: %s", file_path, exc)
             return None
 
         metadata, should_skip = await MetadataManager.load_metadata(file_path, self.model_class)
@@ -3349,7 +4193,6 @@ class ModelScanner:
                     
                     file_info = next((f for f in version_info.get('files', []) if f.get('primary')), None)
                     if file_info:
-                        local_stem = os.path.splitext(os.path.basename(file_path))[0]
                         # from_civitai_info expects an API-shaped file entry and
                         # strips one extension itself, so hand it the real
                         # basename: passing the already extension-free stem made
@@ -3358,7 +4201,12 @@ class ModelScanner:
                         file_info['name'] = os.path.basename(file_path)
 
                         metadata = cast(Any, self.model_class).from_civitai_info(version_info, file_info, file_path)
-                        metadata.preview_url = find_preview_file(local_stem, get_preview_dir(file_path))
+                        metadata.preview_url = find_preview_file(get_sidecar_base_name(file_path), get_preview_dir(file_path))
+                        # .civitai.info records the CivitAI model type, which is
+                        # not the local sub_type (a Flux UNet is a "Checkpoint"
+                        # there). Apply the location-derived value before the
+                        # first save so the sidecar is born consistent.
+                        self._apply_location_sub_type(metadata, file_path)
                         await MetadataManager.save_metadata(file_path, metadata)
                         logger.info(f"Created metadata from .civitai.info for {file_path} (Reason: .civitai.info was found but .metadata.json was missing)")
                 except Exception as e:
@@ -3392,12 +4240,43 @@ class ModelScanner:
                         logger.error(f"Error restoring civitai data from .civitai.info for {file_path}: {e}")
             
         if metadata is None:
-            metadata = await self._create_default_metadata(file_path)
-        
-        assert metadata is not None
+            if precomputed_sha256:
+                metadata = await self._create_default_metadata(
+                    file_path,
+                    precomputed_sha256=precomputed_sha256,
+                )
+            else:
+                metadata = await self._create_default_metadata(file_path)
+
+        if metadata is None:
+            # create_default_metadata returns None for empty/vanished files and
+            # for failures; one bad file must never abort the whole scan.
+            self._log_metadata_creation_failure(file_path)
+            return None
 
         # Hook: allow subclasses to adjust metadata
+        previous_sub_type = getattr(metadata, "sub_type", None)
         metadata = self.adjust_metadata(metadata, file_path, root_path)
+
+        # sub_type is location-derived for checkpoint/other models. When the
+        # sidecar predates a cross-root move (or was seeded with the wrong
+        # value), persist the corrected value now: later metadata-driven cache
+        # rebuilds (relink, metadata refresh, notes edits) trust the sidecar
+        # and would otherwise revert the entry to the stale type.
+        resolved_sub_type = getattr(metadata, "sub_type", None)
+        if (
+            resolved_sub_type
+            and resolved_sub_type != previous_sub_type
+            and isinstance(metadata, BaseModelMetadata)
+        ):
+            try:
+                await MetadataManager.save_metadata(file_path, metadata)
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.error(
+                    "Failed to persist location-derived sub_type for %s: %s",
+                    file_path,
+                    exc,
+                )
         
         rel_path = os.path.relpath(file_path, root_path)
         folder = os.path.dirname(rel_path)
@@ -3405,19 +4284,59 @@ class ModelScanner:
 
         model_data = self._build_cache_entry(metadata, folder=normalized_folder)
 
-        # Compute SHA256 hash when metadata provided none (e.g., CivitAI API response has empty hashes).
-        # Respect hash_status='pending' (set by CheckpointScanner for large models) to defer
-        # hash calculation until on-demand — avoids reading entire checkpoint files at startup.
-        hash_status = model_data.get('hash_status', '')
-        if not model_data.get('sha256') and hash_status != 'pending' and file_path:
-            try:
-                logger.info(f"Computing SHA256 hash for {file_path} (was empty from metadata)")
-                sha256 = await calculate_sha256(file_path)
-                if sha256:
-                    model_data['sha256'] = sha256.lower()
-                    if isinstance(metadata, BaseModelMetadata):
-                        metadata.sha256 = sha256.lower()
+        # Preview self-heal: a sidecar can be written before its preview lands
+        # beside it (or be regenerated by a path that has no preview lookup),
+        # and the entry then keeps preview_url="" for good — Refresh and
+        # Rebuild Cache only re-read the same sidecar, so the card stays on its
+        # placeholder even though the image is on disk. The file is the ground
+        # truth, so re-derive the value once and persist the repair.
+        if not model_data.get('preview_url'):
+            recovered_preview = self._recover_preview_url(file_path)
+            if recovered_preview:
+                model_data['preview_url'] = recovered_preview
+                if isinstance(metadata, BaseModelMetadata):
+                    metadata.preview_url = recovered_preview
                     await MetadataManager.save_metadata(file_path, metadata)
+                elif isinstance(metadata, dict):
+                    metadata['preview_url'] = recovered_preview
+                    await MetadataManager.save_metadata(file_path, metadata)
+
+        # Most libraries trust a stored hash to avoid reading large weight files.
+        # Workflow artifacts opt into verification on every full scan because
+        # their older shared sidecars could assign one artifact's hash to another.
+        # Respect hash_status='pending' for scanners that defer large-file
+        # hashing. The contract is one-directional: a scan must never re-read a
+        # pending file, and the lazy path (calculate_hash_for_model on the
+        # checkpoint/other scanners) is what persists "calculating"/"completed"
+        # once it has actually read the file.
+        hash_status = model_data.get('hash_status', '')
+        stored_sha = (model_data.get('sha256') or '').strip()
+        # The empty-string placeholder is not an identity: models poisoned by a
+        # hash of zero bytes (issue #1162) are re-hashed once the file has
+        # content, so an existing library heals on its next full scan.
+        needs_sha = (
+            self.verify_hashes_on_scan
+            or not stored_sha
+            or is_empty_placeholder_hash(stored_sha)
+        )
+        if needs_sha and hash_status != 'pending' and file_path:
+            try:
+                if stored_sha and is_empty_placeholder_hash(stored_sha):
+                    logger.info(
+                        "Recomputing SHA256 for %s (stored hash is the empty-file placeholder)",
+                        file_path,
+                    )
+                elif not stored_sha:
+                    logger.info(f"Computing SHA256 hash for {file_path} (was empty from metadata)")
+                sha256 = await calculate_sha256(file_path)
+                if sha256 and not is_empty_placeholder_hash(sha256):
+                    normalized_sha = sha256.lower()
+                    hash_changed = stored_sha.lower() != normalized_sha
+                    model_data['sha256'] = normalized_sha
+                    if isinstance(metadata, BaseModelMetadata):
+                        metadata.sha256 = normalized_sha
+                    if hash_changed:
+                        await MetadataManager.save_metadata(file_path, metadata)
             except Exception as e:
                 logger.error(f"Failed to compute SHA256 for {file_path}: {e}")
 
@@ -3453,34 +4372,62 @@ class ModelScanner:
 
         # Quantization resolution: content detection (GGUF file_type /
         # safetensors dtypes) is authoritative and only runs for models never
-        # checked before (quantization is None). The Civitai fp8 flag is only
-        # a fallback — it may upgrade a checked-unavailable state ('') to
-        # "FP8", but never overrides a content-detected value, and the header
-        # is never re-read for an already-checked model.
+        # checked before (quantization is None). The CivitAI fp flag is a
+        # fallback — it may upgrade a checked-unavailable state ('') to a
+        # value, and a value tagged as CivitAI-sourced is recomputed from the
+        # current sidecar data so a relink to another precision corrects a
+        # stale badge. Content-detected and user-set ("manual") values are
+        # authoritative and never recomputed. Non-weight libraries (workflows)
+        # skip this entirely: the field stays unset instead of being marked
+        # "checked, none".
         current_quantization = model_data.get('quantization')
-        if current_quantization in (None, ''):
+        current_quantization_source = infer_quantization_source(
+            current_quantization, model_data.get('quantization_source')
+        )
+        recompute_quantization = self.supports_quantization and (
+            current_quantization in (None, '')
+            or current_quantization_source == QUANTIZATION_SOURCE_CIVITAI
+        )
+        if recompute_quantization:
             try:
-                quantization = None
-                if current_quantization is None:
-                    quantization = detect_quantization(os.path.realpath(file_path))
-                if not quantization:
-                    civitai_data = None
-                    if isinstance(metadata, BaseModelMetadata):
-                        civitai_data = metadata.civitai
-                    elif isinstance(metadata, dict):
-                        civitai_data = metadata.get("civitai")
+                civitai_data = None
+                if isinstance(metadata, BaseModelMetadata):
+                    civitai_data = metadata.civitai
+                elif isinstance(metadata, dict):
+                    civitai_data = metadata.get("civitai")
+                sha256_value = model_data.get("sha256") or ""
+                if current_quantization == '':
+                    # Checked-unavailable: only the CivitAI fp fallback may
+                    # upgrade it — the header is never re-read.
                     quantization = quantization_from_civitai_files(
-                        civitai_data, model_data.get("sha256") or ""
+                        civitai_data, sha256_value
+                    )
+                    quantization_source = (
+                        QUANTIZATION_SOURCE_CIVITAI if quantization else None
+                    )
+                else:
+                    # Unchecked (None) or CivitAI-sourced: full resolve.
+                    # Content detection re-confirms a genuine fp8 file and
+                    # upgrades its source to "content".
+                    quantization, quantization_source = resolve_quantization(
+                        os.path.realpath(file_path), civitai_data, sha256_value
                     )
                 quantization = quantization or ""
-                if quantization != current_quantization:
+                previous_source = model_data.get('quantization_source') or None
+                if (quantization, quantization_source) != (current_quantization, previous_source):
                     model_data['quantization'] = quantization
+                    model_data['quantization_source'] = quantization_source
                     if isinstance(metadata, BaseModelMetadata):
                         metadata.quantization = quantization
+                        metadata.quantization_source = quantization_source
                         await MetadataManager.save_metadata(file_path, metadata)
                     elif isinstance(metadata, dict):
                         # Dict payload: JSON null encodes the checked-unavailable state.
                         metadata['quantization'] = quantization or None
+                        if quantization_source:
+                            metadata['quantization_source'] = quantization_source
+                        else:
+                            metadata.pop('quantization_source', None)
                         await MetadataManager.save_metadata(file_path, metadata)
             except Exception as e:
                 logger.error(f"Failed to resolve quantization for {file_path}: {e}")
@@ -3606,134 +4553,91 @@ class ModelScanner:
     async def _gather_model_data(
         self,
         *,
-        total_files: int = 0,
-        progress_callback: Optional[Callable[[int, int, str], Awaitable[None]]] = None
+        collected: Optional[CollectedScan] = None,
+        progress_callback: Optional[
+            Callable[[int, int, str, int, int], Awaitable[None]]
+        ] = None
     ) -> CacheBuildResult:
-        """Collect metadata for all model files."""
+        """Collect metadata for all model files.
 
+        Processes the file list from a single pre-scan walk
+        (:meth:`_collect_model_files`) instead of walking the tree again.
+        Callers that pass no ``collected`` get one computed inline.
+
+        The progress callback receives ``(processed, total, current_name,
+        bytes_done, total_bytes)`` so progress and ETA can be weighted by
+        file size rather than file count.
+        """
+        if collected is None:
+            collected = self._collect_model_files(self.is_cancelled)
+
+        total_files = len(collected.files)
+        total_bytes = collected.total_bytes
         raw_data: List[Dict[str, Any]] = []
         hash_index = ModelHashIndex()
         tags_count: Dict[str, int] = {}
         excluded_models: List[str] = []
         processed_files = 0
-        processed_real_files: Set[str] = set()
-        visited_real_dirs: Set[str] = set()
-        discovered_folders: Set[str] = set()
-        # The recipe library sits inside a lora root by default; it is a
-        # reserved directory, never a model folder, so the scan must not
-        # descend into it.
-        recipes_dir_key = normalized_recipes_dir_key()
+        bytes_done = 0
 
         async def handle_progress(current_name: str = '') -> None:
             if progress_callback is None:
                 return
             try:
-                await progress_callback(processed_files, total_files, current_name)
+                await progress_callback(
+                    processed_files, total_files, current_name,
+                    bytes_done, total_bytes,
+                )
             except Exception as exc:  # pragma: no cover - defensive logging
                 logger.error(f"Error reporting progress for {self.model_type}: {exc}")
 
         self.reset_cancellation()
 
-        async def scan_recursive(current_path: str, root_path: str, visited_paths: Set[str]) -> None:
-            nonlocal processed_files
+        for model_file in collected.files:
+            result = await self._process_model_file(
+                model_file.file_path,
+                model_file.root_path,
+                hash_index=hash_index,
+                excluded_models=excluded_models
+            )
 
-            try:
-                real_path = os.path.realpath(current_path)
-                if real_path in visited_paths or real_path in visited_real_dirs:
-                    return
-                visited_paths.add(real_path)
-                visited_real_dirs.add(real_path)
+            processed_files += 1
+            bytes_done += model_file.size
 
-                with os.scandir(current_path) as iterator:
-                    entries = list(iterator)
+            if result:
+                # Validate the entry before adding
+                validation_result = CacheEntryValidator.validate(
+                    result, auto_repair=True
+                )
+                if not validation_result.is_valid:
+                    logger.warning(
+                        f"Skipping invalid scan result: {model_file.file_path}"
+                    )
+                else:
+                    result = validation_result.entry
+                    if result is not None:
+                        self._ensure_license_flags(result)
+                        raw_data.append(result)
 
-                for entry in entries:
-                    try:
-                        if entry.is_file(follow_symlinks=True):
-                            ext = os.path.splitext(entry.name)[1].lower()
-                            if ext not in self.file_extensions:
-                                continue
+                        sha_value = result.get('sha256')
+                        model_path = result.get('file_path')
+                        if sha_value and model_path:
+                            hash_index.add_entry(sha_value.lower(), model_path, result.get('autov3') or None)
 
-                            file_path = entry.path.replace(os.sep, "/")
-                            real_file_path = os.path.realpath(entry.path)
-                            if real_file_path in processed_real_files:
-                                continue
+                        for tag in result.get('tags') or []:
+                            tags_count[tag] = tags_count.get(tag, 0) + 1
 
-                            processed_real_files.add(real_file_path)
-                            result = await self._process_model_file(
-                                file_path,
-                                root_path,
-                                hash_index=hash_index,
-                                excluded_models=excluded_models
-                            )
-
-                            processed_files += 1
-
-                            if result:
-                                # Validate the entry before adding
-                                validation_result = CacheEntryValidator.validate(
-                                    result, auto_repair=True
-                                )
-                                if not validation_result.is_valid:
-                                    logger.warning(
-                                        f"Skipping invalid scan result: {file_path}"
-                                    )
-                                    continue
-                                result = validation_result.entry
-                                if result is None:
-                                    continue
-
-                                self._ensure_license_flags(result)
-                                raw_data.append(result)
-
-                                sha_value = result.get('sha256')
-                                model_path = result.get('file_path')
-                                if sha_value and model_path:
-                                    hash_index.add_entry(sha_value.lower(), model_path, result.get('autov3') or None)
-
-                                for tag in result.get('tags') or []:
-                                    tags_count[tag] = tags_count.get(tag, 0) + 1
-
-                            await handle_progress(entry.name)
-                            await asyncio.sleep(0)
-                            if self.is_cancelled():
-                                return
-                        elif entry.is_dir(follow_symlinks=True):
-                            if _is_excluded_dir(entry.name):
-                                continue
-                            if (
-                                _dir_entry_key(current_path, entry.name)
-                                == recipes_dir_key
-                            ):
-                                continue
-                            # Record every directory (including empty ones) so
-                            # the folder tree can be served without a live walk.
-                            rel_dir = os.path.relpath(
-                                os.path.abspath(entry.path), os.path.abspath(root_path)
-                            ).replace(os.path.sep, "/")
-                            if not _is_hidden_relative_path(rel_dir):
-                                discovered_folders.add(rel_dir)
-                            await scan_recursive(entry.path, root_path, visited_paths)
-                    except Exception as entry_error:
-                        logger.error(f"Error processing entry {entry.path}: {entry_error}")
-            except Exception as scan_error:
-                logger.error(f"Error scanning {current_path}: {scan_error}")
-
+            await handle_progress(os.path.basename(model_file.file_path))
+            await asyncio.sleep(0)
             if self.is_cancelled():
-                return
-
-        for model_root in self.get_model_roots():
-            if not os.path.exists(model_root):
-                continue
-
-            await scan_recursive(model_root, model_root, set())
+                break
 
         return CacheBuildResult(
             raw_data=raw_data,
             hash_index=hash_index,
             tags_count=tags_count,
             excluded_models=excluded_models,
-            all_folders=sorted(discovered_folders, key=lambda x: x.lower()),
+            all_folders=list(collected.folders),
         )
 
     async def add_model_to_cache(self, metadata_dict: Dict[str, Any], folder: str = '') -> bool:
@@ -3753,7 +4657,25 @@ class ModelScanner:
 
             # Update folder in metadata
             metadata_dict['folder'] = folder
-            
+
+            # Insert the slim cache representation, not the full payload: a
+            # fresh download/import carries the entire source payload, while
+            # scan-path entries keep only a handful of civitai keys. Keeping
+            # the fat payload per download re-tracks thousands of objects for
+            # the GC until the next restart (issue #1161). License flags must
+            # be derived before slimming — they read model-level fields the
+            # slim payload drops.
+            cache_entry = dict(metadata_dict)
+            if cache_entry.get('civitai'):
+                self._ensure_license_flags(cache_entry)
+                cache_entry['civitai'] = self._slim_civitai_payload(cache_entry['civitai'])
+            metadata_dict = cache_entry
+
+            # Same location-derived contract as update_single_model_cache:
+            # downloads/imports may carry no sub_type (or a stale one), so
+            # derive it from the root that now holds the file.
+            metadata_dict = self.adjust_cached_entry(metadata_dict)
+
             file_path = metadata_dict.get('file_path', '')
             if file_path:
                 old_entries = [item for item in self._cache.raw_data if item.get('file_path') == file_path]
@@ -3781,6 +4703,9 @@ class ModelScanner:
             )
             await self._persist_current_cache()
             self.bump_cache_version()
+            # The new entry is GC-tracked again; re-freeze once the write
+            # burst settles (issue #1161).
+            schedule_refreeze(f"{self.model_type} model added to cache")
             return True
         except Exception as e:
             logger.error(f"Error adding model to cache: {e}")
@@ -3837,7 +4762,6 @@ class ModelScanner:
             )
             
             target_file = os.path.join(target_path, final_filename).replace(os.sep, '/')
-            final_base_name = os.path.splitext(final_filename)[0]
             
             # Log if filename was changed due to conflict
             if final_filename != f"{base_name}{file_ext}":
@@ -3858,7 +4782,7 @@ class ModelScanner:
 
             shutil.move(move_source, move_target)
             
-            # Move all associated files with the same base name
+            # Move this artifact's associated files.
             source_metadata = None
             moved_metadata_path = None
 
@@ -3871,17 +4795,19 @@ class ModelScanner:
             if os.path.normpath(source_sidecar_dir) != os.path.normpath(source_dir):
                 associated_dirs.append((source_sidecar_dir, target_sidecar_dir))
 
-            # Find all files with the same base name in the source directories
+            # Match only this artifact's sidecars. Workflow artifacts include
+            # their original extension in the prefix so same-stem formats stay independent.
             files_to_move = []
             metadata_filename = os.path.basename(get_metadata_path(source_path))
+            source_sidecar_base = get_sidecar_base_name(source_path)
+            target_sidecar_base = get_sidecar_base_name(target_file)
             for assoc_source_dir, assoc_target_dir in associated_dirs:
                 try:
                     for file in os.listdir(assoc_source_dir):
-                        if file.startswith(base_name + ".") and file != os.path.basename(source_path):
+                        if file.startswith(source_sidecar_base + ".") and file != os.path.basename(source_path):
                             source_file_path = os.path.join(assoc_source_dir, file)
-                            # Generate new filename with the same base name as the model file
-                            file_suffix = file[len(base_name):]  # Get the part after base_name (e.g., ".metadata.json", ".preview.png")
-                            new_associated_filename = f"{final_base_name}{file_suffix}"
+                            file_suffix = file[len(source_sidecar_base):]
+                            new_associated_filename = f"{target_sidecar_base}{file_suffix}"
                             target_associated_path = os.path.join(assoc_target_dir, new_associated_filename)
 
                             # Store metadata file path for special handling
@@ -3925,7 +4851,7 @@ class ModelScanner:
                     except Exception as e:
                         logger.error(f"Error persisting sub_type for moved model: {e}")
 
-            update_result = await self.update_single_model_cache(source_path, target_file, metadata, recalculate_type=True)
+            update_result = await self.update_single_model_cache(source_path, target_file, metadata)
             
             return {
                 "new_path": target_file,
@@ -3987,7 +4913,7 @@ class ModelScanner:
                     metadata['file_path'] = new_path
                     metadata['file_name'] = os.path.splitext(os.path.basename(new_path))[0]
 
-            update_result = await self.update_single_model_cache(source_path, new_path, metadata, recalculate_type=True)
+            update_result = await self.update_single_model_cache(source_path, new_path, metadata)
             return {
                 "new_path": new_path,
                 "cache_entry": update_result if isinstance(update_result, dict) else None,
@@ -4010,11 +4936,8 @@ class ModelScanner:
             metadata['file_name'] = os.path.splitext(os.path.basename(model_path))[0]
             
             if 'preview_url' in metadata and metadata['preview_url']:
-                preview_dir = get_preview_dir(model_path)
-                # Update preview filename to match the new base name
-                new_base_name = os.path.splitext(os.path.basename(model_path))[0]
                 preview_ext = get_preview_extension(metadata['preview_url'])
-                new_preview_path = os.path.join(preview_dir, f"{new_base_name}{preview_ext}")
+                new_preview_path = get_preview_path(model_path, preview_ext)
                 metadata['preview_url'] = new_preview_path.replace(os.sep, '/')
             
             await MetadataManager.save_metadata(metadata_path, metadata)
@@ -4077,6 +5000,9 @@ class ModelScanner:
             await self._cache.resort()
             await self._persist_current_cache(force=True)
             self.bump_cache_version()
+            # Bulk updates replace entries en masse; re-freeze once settled
+            # (issue #1161).
+            schedule_refreeze(f"{self.model_type} bulk cache update")
         except Exception:
             logger.error(
                 "%s Scanner: failed to finalize deferred cache persist",
@@ -4084,7 +5010,7 @@ class ModelScanner:
                 exc_info=True,
             )
 
-    async def update_single_model_cache(self, original_path: str, new_path: str, metadata: Optional[Dict[str, Any]], recalculate_type: bool = False) -> Union[bool, Dict[str, Any]]:
+    async def update_single_model_cache(self, original_path: str, new_path: str, metadata: Optional[Dict[str, Any]]) -> Union[bool, Dict[str, Any]]:
         """Update cache after a model has been moved or modified.
 
         Performs the full maintenance chain (version-index rebuild, resort,
@@ -4092,6 +5018,13 @@ class ModelScanner:
         inside a :meth:`defer_cache_persist` context, in which case only
         the in-memory entry swap and incremental index updates run and the
         heavy chain executes once at context exit.
+
+        Location-derived fields (``sub_type`` for the checkpoint and other
+        scanners) are always re-derived from the model's path: the metadata
+        feeding this write may come from a sidecar that predates a move, was
+        created before sub_types existed, or was rebuilt during a relink.
+        Trusting it would file a diffusion model as a checkpoint and hide it
+        from the loader node that can actually load it.
         """
         deferred = self._cache_persist_deferred
         cache = await self.get_cached_data()
@@ -4153,8 +5086,10 @@ class ModelScanner:
                 except Exception as e:
                     logger.error(f"Failed to compute SHA256 for {normalized_new_path}: {e}")
 
-            if recalculate_type:
-                cache_entry = self.adjust_cached_entry(cache_entry)
+            # The location-derived fields are authoritative at this write
+            # boundary: never persist a cache entry whose sub_type disagrees
+            # with the root holding the file (see the docstring).
+            cache_entry = self.adjust_cached_entry(cache_entry)
 
             cache.raw_data.append(cache_entry)
             cache.add_to_version_index(cache_entry)
@@ -4198,6 +5133,9 @@ class ModelScanner:
             if cache_modified:
                 await self._persist_current_cache()
                 self.bump_cache_version()
+                # The replacement entry is GC-tracked again; re-freeze once
+                # the write burst settles (issue #1161).
+                schedule_refreeze(f"{self.model_type} cache update")
 
         if metadata and cache_entry is not None:
             return cache_entry
@@ -4403,6 +5341,9 @@ class ModelScanner:
                 old_item_for_sql,
             )
 
+        # In-place updates still allocate fresh values; re-freeze once the
+        # sync burst settles (issue #1161).
+        schedule_refreeze(f"{self.model_type} metadata sync")
         return True
 
     async def update_autov3_for_model(self, model_type: str, file_path: str, autov3: str) -> bool:
@@ -4474,7 +5415,13 @@ class ModelScanner:
             logger.warning("Failed to update AutoV3 for %s: %s", file_path, exc)
             return False
 
-    async def update_quantization_for_model(self, model_type: str, file_path: str, quantization: str) -> bool:
+    async def update_quantization_for_model(
+        self,
+        model_type: str,
+        file_path: str,
+        quantization: str,
+        source: Optional[str] = None,
+    ) -> bool:
         """Persist a quantization value for a single model (single write path used by the backfill service).
 
         Locates the in-memory cache entry by ``file_path`` and updates only its
@@ -4484,6 +5431,9 @@ class ModelScanner:
         left untouched, so the persistent delta only ever differs in
         quantization. Unlike autov3, quantization is not part of the hash
         index, so no index update is needed.
+
+        ``source`` records the provenance of the value ("content" / "civitai"
+        / "manual"); ``None`` clears the tag (e.g. when the value is empty).
 
         Returns:
             ``True`` when the entry was found and updated, ``False`` otherwise.
@@ -4510,6 +5460,7 @@ class ModelScanner:
             old_item = dict(entry)
 
             entry['quantization'] = quantization
+            entry['quantization_source'] = source
 
             persistent = getattr(self, '_persistent_cache', None)
             if persistent is not None:
@@ -4530,6 +5481,10 @@ class ModelScanner:
                 if not isinstance(payload, dict):
                     payload = {}
                 payload['quantization'] = entry['quantization'] or None
+                if source:
+                    payload['quantization_source'] = source
+                else:
+                    payload.pop('quantization_source', None)
                 await MetadataManager.save_metadata(metadata_path, payload)
 
             self.bump_cache_version()
@@ -4590,8 +5545,7 @@ class ModelScanner:
             return None
 
         dir_path = get_preview_dir(file_path)
-        base_name = os.path.splitext(os.path.basename(file_path))[0]
-        preview_path = find_preview_file(base_name, dir_path)
+        preview_path = find_preview_file(get_sidecar_base_name(file_path), dir_path)
         if preview_path:
             return config.get_preview_static_url(preview_path)
 
@@ -4823,7 +5777,9 @@ class ModelScanner:
                     'error': 'No file paths provided for deletion',
                     'results': []
                 }
-            
+
+            self.reset_cancellation()
+
             # Keep track of success and failures
             results = []
             total_deleted = 0
@@ -4831,6 +5787,9 @@ class ModelScanner:
             
             # Get cache data
             cache = await self.get_cached_data()
+            models_by_path = {
+                model['file_path']: model for model in (cache.raw_data if cache else [])
+            }
             
             # Track deleted models to update cache once
             deleted_models = []
@@ -4854,12 +5813,7 @@ class ModelScanner:
 
                     # Snapshot the cache entry BEFORE the cache mutation that
                     # runs after the loop - the manifest needs it for undo.
-                    cached_entry = None
-                    if cache is not None:
-                        cached_entry = next(
-                            (item for item in cache.raw_data if item.get('file_path') == file_path),
-                            None,
-                        )
+                    cached_entry = models_by_path.get(file_path)
 
                     batch_id = await pending_delete_service.stage_model_delete(
                         scanner=self,
@@ -4993,8 +5947,13 @@ class ModelScanner:
             )
             
         try:
+            paths_to_remove = set(file_paths)
+
             # Get all models that need to be removed from cache
-            models_to_remove = [item for item in self._cache.raw_data if item['file_path'] in file_paths]
+            models_to_remove = [
+                item for item in self._cache.raw_data
+                if item['file_path'] in paths_to_remove
+            ]
             
             if not models_to_remove:
                 # The rows are already gone, but path-keyed index entries can
@@ -5037,12 +5996,16 @@ class ModelScanner:
 
             # Paths that were never in the cache can still leak into the
             # path-keyed indexes; clean those too.
-            stale_paths = [path for path in file_paths if path not in {m['file_path'] for m in models_to_remove}]
+            removed_paths = {model['file_path'] for model in models_to_remove}
+            stale_paths = [path for path in paths_to_remove if path not in removed_paths]
             if stale_paths:
                 self._purge_paths_from_hash_index(stale_paths)
             
             # Update cache data
-            self._cache.raw_data = [item for item in self._cache.raw_data if item['file_path'] not in file_paths]
+            self._cache.raw_data = [
+                item for item in self._cache.raw_data
+                if item['file_path'] not in paths_to_remove
+            ]
 
             # Resort cache
             self._cache.rebuild_version_index()

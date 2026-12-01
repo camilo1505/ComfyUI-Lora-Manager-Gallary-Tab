@@ -4,7 +4,7 @@ This document is the canonical set of conventions for translating LoRA Manager U
 It applies to **human translators and AI agents** alike. Read it before editing anything in
 `locales/`.
 
-Source of truth: `locales/en.json` (10 locales, 2128 leaf keys; all locales share the exact
+Source of truth: `locales/en.json` (10 locales, 2620 leaf keys; all locales share the exact
 same key structure).
 
 Locales: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `fr`, `de`, `es`, `ru`, `he` (RTL).
@@ -227,6 +227,170 @@ Locales: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `fr`, `de`, `es`, `ru`, `he` (RTL).
 > `static/js/utils/formatters.js`). The same pass translated the 4 leftover
 > `sidebar.deleteFolder*` placeholders (folder missing on disk → remove from list), so no
 > `[TODO: Translate]` remains in any locale.
+
+> **Status (2026-10, first-run welcome page and fetch status):** the first launch is gated
+> behind a welcome page (`firstRun.*`), which shipped together with the initialization failure
+> state, the bulk-fetch rate-limit copy, the "fetch metadata" post-scan banner, two download
+> link errors and two duplicate-delete follow-ups — 36 keys left behind as
+> `[TODO: Translate]`. All 36 are now translated in all 9 locales (renderings in §2, "First-run
+> welcome page and fetch-status copy"). The same pass also re-translated
+> `toast.contextMenu.linkHfSuccess`, whose English text had changed without being re-queued
+> (the toast now says "model source" instead of "HuggingFace", commit `5ab0e88ab`). No
+> `[TODO: Translate]` placeholder remains.
+
+> **Status (2026-10, workflow management):** the Workflows page (`workflows.*`) manages the
+> ComfyUI workflow JSON files in their own library folders and shipped with the settings toggle
+> and folder list (`settings.folderSettings.enableWorkflows*` / `.workflowFolders*`), the folder
+> key label, the two folder-list nav paths and the initialization progress text — 41 keys
+> `[TODO: Translate]` in all 9 locales, now translated (terminology in §2, "Workflows feature").
+> `Workflow` reuses the term already fixed in §5 per locale: Latin in fr/de/es/ru/he (so
+> `header.navigation.workflows` and `workflows.title` stay `Workflows` there), 工作流 in
+> zh-CN/zh-TW, ワークフロー in ja, 워크플로 in ko. The three `workflows.noPaths.open*` buttons are
+> byte-identical to `other.noPaths.open*` (same actions), and the nav-path hints reuse
+> `other.disabled.hint`'s "Settings > Library" / `other.noPaths.descriptionStandalone`'s
+> "Settings → Model Paths" renderings. No `[TODO: Translate]` placeholder remains.
+>
+> **Status (2026-10, single workflow folder):** the library is now a single folder
+> (`settings.folderSettings.workflowFolder*`, backed by `workflow_path`). The renamed label/help
+> and placeholder keys plus `enableWorkflowsHelp` and the `workflows.noPaths.*` copy were
+> re-queued as `[TODO: Translate]` in all 9 locales and are now translated, so no
+> `[TODO: Translate]` placeholder remains. The `workflows.noPaths` split
+> (`descriptionStandalone` / `descriptionComfyUI` / `hintStandalone` / `hintComfyUI`) was
+> collapsed into `description` + `hint`: the folder is edited in Settings → Library in both
+> modes, so the manual settings.json guidance and the standalone `openSettingsFolder` fallback
+> were dropped.
+
+> **Status (2026-10, workflow card actions):** workflow cards, dialogs and toasts stopped
+> borrowing the model copy. The card menu now names the workflow
+> (`workflows.contextMenu.{copyFilename,moveWorkflow,deleteWorkflow}`), the info-box label
+> (`workflows.itemLabel`), and the delete / move / bulk-delete dialogs have their own
+> `workflows.modals.*` strings; relinking reports `workflows.relink.*` and failed moves use
+> `workflows.modals.move.failed` instead of "Failed to move model(s)". The **Exclude Workflow**
+> action was removed — workflows, like recipes, have no exclusion concept (the entry is also
+> hidden from the global context menu and the excluded-view banner) — so there is no
+> `workflows.*.exclude*` copy to translate. All 9 locales are translated (renderings in §2,
+> "Workflows feature"), so no `[TODO: Translate]` placeholder remains.
+
+> **Status (2026-10, page-aware nouns and recipes-page copy):** the pages stopped sharing the
+> model library's plural nouns. The header filter panel is now titled per page
+> (`recipes.filter.title`, `workflows.filter.title`), bulk "nothing selected" guards use
+> `recipes.bulk.noSelection` / `workflows.bulk.noSelection`, and failed moves are reported with
+> `recipes.move.failed` / `workflows.modals.move.failed`. The Recipes page also gained the
+> workflow pass's treatment: the card tooltips and the delete dialog now go through i18n
+> (`recipes.actions.sendRecipeModes`, `.shareRecipe`, `recipes.deleteModal.message` / `.note` /
+> `.deleting`, reusing `loras.contextMenu.deleteRecipe`, `modelCard.nsfw.*` and the
+> `common.actions.*` buttons), and the Workflows page got a bulk-action config so the model-only
+> bulk entries stay hidden. All 9 locales are translated, so no `[TODO: Translate]` remains.
+
+> **Status (2026-11, directory picker folder creation):** the settings folder picker gained a
+> "New Folder" action (a footer button plus an inline name row) backed by
+> `POST /api/lm/create-directory`, adding the 9 `settings.directoryPicker.*` creation keys.
+> All 9 locales are translated in the same pass, reusing the sidebar's folder vocabulary
+> (renderings in §2, "Settings directory picker (folder creation)"), so the
+> "no remaining placeholders" claim holds again.
+
+> **Status (2026-11, card preview cycling):** cards with a static preview now crossfade
+> through the model's example images after a hover dwell, adding the
+> `settings.sections.cardPreview` / `settings.cardPreview.*` keys (toggle, interval select and
+> four interval options) — 9 keys `[TODO: Translate]` in all 9 locales, now translated
+> (renderings in §2, "Card preview feature"). "Cycle" here is the automatic image rotation
+> (轮播 / 輪播 in zh), distinct from the manual media switch; the options keep each locale's
+> unit notation ("2 s" in the Latin locales, 2 секунды ru, 2 שניות he, 2秒 ja, 2초 ko,
+> 2 秒 zh). No `[TODO: Translate]` placeholder remains.
+>
+> **Status (2026-11, card preview cycling, interval revision):** the interval options were
+> revised to Fast (1.5s) / Normal (2s, new default) / Relaxed (3s) and the 8s Slow option
+> was dropped. The three `cycleIntervalOptions.*` keys were re-queued as
+> `[TODO: Translate]` in all 9 locales (their translations described the old values) and
+> are now translated, keeping each locale's pace words and unit notation; 1.5 uses the
+> locale's decimal separator (1,5 in de/es/fr/ru, 1.5 elsewhere).
+>
+> **Status (2026-11, card preview cycling, interval slider):** the interval select was
+> replaced by a range slider (0.5–3s, 0.5s steps). Its value label is formatted with
+> `Intl.NumberFormat` (`style: "unit", unit: "second", unitDisplay: "narrow"`), so each
+> locale keeps its own unit notation automatically and the whole `cycleIntervalOptions.*`
+> group was deleted from `en.json` and all 9 locales — there are no replacement keys to
+> translate.
+>
+> **Status (2026-11, card preview cycling, hover-zone revision):** cycling now arms only
+> from the bare preview area — hovering the card header or footer never starts it — and
+> the activation delay dropped from 1.5s to 0.8s. `settings.cardPreview.cycleOnHoverHelp`
+> was reworded accordingly, re-queued as `[TODO: Translate]` in all 9 locales and is now
+> translated. No `[TODO: Translate]` placeholder remains.
+>
+> **Status (2026-11, ComfyUI node settings navigation):** the settings modal gained a
+> ComfyUI-only nav tab linking into ComfyUI's own settings (commits `d81218f3`,
+> `79470bd8`), adding the 7 `settings.comfyuiNodes.*` / `settings.nav.comfyuiNodes` keys.
+> **ComfyUI** stays Latin everywhere (R3); "Settings" reuses each locale's
+> `common.actions.settings` noun (设置 / 設定 / 設定 / 설정 / Paramètres / Einstellungen /
+> Configuración / Настройки / הגדרות) and "Node" the established node-selector rendering
+> (节点 / 節點 / ノード / 노드 / nœud / Knoten / nodo / узел / צומת). All 9 locales are
+> translated, so no `[TODO: Translate]` placeholder remains.
+
+> **Status (2026-11, unsorted fallback folder):** the Priority Tags panel gained a
+> default-off toggle plus a folder-name field (`settings.priorityTags.unsortedFallback.*`,
+> 5 keys) that files models matching no priority tag under one folder instead of a folder
+> built from `{first_tag}`. The English copy was reworded in the same pass: the label no
+> longer hardcodes "Unsorted" (the folder name is configurable) and the
+> "canonical" / "usable tags" jargon was dropped. All 9 locales are translated
+> (terminology in §2, "Unsorted fallback folder feature"), so no
+> `[TODO: Translate]` placeholder remains.
+
+> **Status (2026-11, scoped filename template apply):** the Filename Templates
+> feature can now be applied to a bulk selection or to a sidebar folder (recursively),
+> after a backend dry run reports the real counts; the bulk menu label, the folder
+> context-menu entry and the confirm dialog added 18 keys across
+> `loras.bulkOperations.applyFilenameTemplate` / `.filenameTemplateScope.*`,
+> `modals.filenameTemplateConfirm.*`, `sidebar.applyFilenameTemplate` /
+> `.applyFilenameTemplateResult.*` and `toast.loras.filenameTemplateScopedSuccess` /
+> `.filenameTemplateNothingToRename`. All 9 locales are translated (renderings in §2,
+> "Filename Templates feature"), so no placeholder remains from this feature.
+
+> **Status (2026-11, auto-organize preview):** the bulk auto-organize flow gained a dry-run
+> preview dialog (`modals.autoOrganizePreview.*`, 44 keys: the scope line, three stat cards,
+> the Moves / Skipped / Issues tabs with search and pagination, the organization-rule line,
+> and the nine skip-reason chips). It shipped as `[TODO: Translate]` in all 9 locales and is
+> now translated in the same pass (renderings in §2, "Auto-organize preview feature"). Two
+> source strings were fixed while translating: `loadingTitle` and `searchPlaceholder` used
+> U+2026 `…`, which violates R7, so `en.json` now uses ASCII `...` (the call-site fallbacks in
+> `AutoOrganizePreviewModal.js` moved with it). No `[TODO: Translate]` placeholder remains.
+
+> **Status (2026-11, wildcards feature):** the Wildcards page — the managed library folder,
+> per-resource activation settings (namespace prefix + key aliases), bulk activate/deactivate, the
+> disabled and no-folder empty states, and the wildcard section on the model card — added 93 keys:
+> `header.navigation.wildcards`, the 5 `settings.folderSettings.*Wildcard*` entries and the whole
+> `wildcards.*` namespace. They shipped as `[TODO: Translate]`; all 93 are now translated in all 9
+> locales (renderings in §2, "Wildcards feature"), so no placeholder remains. A follow-up pass
+> removed the 25 strings the card-grid redesign had orphaned (§2, "Wildcards feature"), leaving 68
+> of them in `en.json`. Two source fixes came with the translation pass:
+> `wildcards.actions.activateWithOptions` used U+2026 `…` in `en.json` and in the
+> `WildcardContextMenu.js` fallback (R7) — both are ASCII `...` now. Also note that the
+> `[TODO: Translate]` copy of `settings.folderSettings.enableWildcardsHelp` was **stale** (it still
+> described the toggle as "manage Civitai and local wildcard resources and choose which resources
+> are active" while `en.json` now says the folder is not scanned and the page stays disabled), so
+> the translations follow the current source: `sync_translation_keys.py` only inserts missing keys,
+> it never refreshes the English text of a placeholder that already exists.
+
+> **Status (2026-11, duplicate keeper controls):** the duplicates manager gained a per-card
+> keeper button, a single undoable batch for the selection, a toolbar exit action and a guard
+> that asks for explicit acknowledgement when the selection would empty whole groups. That added
+> 10 keys — `duplicates.deleting` / `.keepThis` / `.noGroups` / `.exitDuplicates` and the five
+> `modals.deleteDuplicates.*` strings — while `duplicates.keepLatest` moved up from
+> `recipes.duplicates` (the banner is shared) and the model- and recipe-specific duplicate delete
+> dialogs were replaced by the single `deleteDuplicates` one. All 9 locales are translated
+> (renderings in §2, "Duplicates manager (keeper controls and deletion safeguards)"), so no
+> `[TODO: Translate]` placeholder remains.
+
+> **Status (2026-11, precision override):** model precision (the quantization level a card
+> shows, e.g. FP8 / Q4_K_M) can now be set by hand and survives relinks and rescans: the footer
+> quant badge and the context menu's Edit Precision entry open one editor popover, whose Auto
+> path clears the manual value. That added 9 keys — `modelCard.footer.quantManual` /
+> `.quantResetAuto`, `loras.contextMenu.editPrecision`, `modals.model.actions.editPrecision`,
+> `modals.model.metadata.precision` / `.precisionAuto` / `.precisionManualHint`, and
+> `toast.models.precisionUpdated` / `.precisionUpdateFailed`. All 9 locales are translated
+> (renderings in §2, "Precision override feature"), so no `[TODO: Translate]` placeholder
+> remains; the older setting `settings.layoutSettings.showQuantizationOnCard` keeps its
+> Quantization wording in the source.
 
 ---
 
@@ -593,6 +757,25 @@ locale's colon (`：` for CJK, ASCII elsewhere). `partial` reuses the locale's "
 keeps the `—` before the failed count; `successMulti` keeps the locale's plain
 `deleteFolderResult.success` verb and appends the root count.
 
+### Settings directory picker (folder creation)
+
+The settings folder picker can create one subfolder of the directory being browsed
+(`POST /api/lm/create-directory`); the new folder is entered immediately so it can be
+selected with one click. The renderings reuse the sidebar's folder vocabulary so the two
+folder-creation surfaces stay consistent:
+
+| Term | Rendering |
+|---|---|
+| new folder (button) | zh-CN 新建文件夹 · zh-TW 新增資料夾 · ja 新規フォルダ · ko 새 폴더 · fr Nouveau dossier · de Neuer Ordner · es Nueva carpeta · ru Новая папка · he תיקייה חדשה — identical to `sidebar.createFolder` |
+| create (button) | zh-CN 创建 · zh-TW 建立 · ja 作成 · ko 만들기 · fr Créer · de Erstellen · es Crear · ru Создать · he צור |
+| permission denied | zh-CN 权限不足 · zh-TW 權限不足 · ja 権限がありません · ko 권한이 없습니다 · fr Permission refusée · de Zugriff verweigert · es Permiso denegado · ru Доступ запрещён · he אין הרשאה |
+
+`nameInvalid` is byte-identical to `sidebar.dragDrop.invalidFolderName`; `alreadyExists` is
+`sidebar.renameFolderResult.targetExists` without its "here"; `createError` is
+`sidebar.createFolderResult.failed` without the `{message}` suffix; `nameRequired` and
+`newFolderPlaceholder` follow `sidebar.dragDrop.emptyFolderName` / `.newFolderName`.
+The German rendering keeps the formal register ("Geben Sie ... ein"), Spanish the `tú` form.
+
 ### Settings Organization tab
 
 The settings modal's fourth nav tab groups everything about how files are arranged on
@@ -613,6 +796,32 @@ the **noun for arranging files**, matching each locale's existing
 | he | ארגון |
 
 zh-CN/zh-TW use 整理 ("tidying/arranging"), not 组织/組織 (an organization as a group).
+
+### Unsorted fallback folder feature (priority tag fallback)
+
+The Priority Tags panel (settings Organization tab) gained a default-off toggle that files
+models whose tags match no priority tag into one folder instead of a folder built from
+`{first_tag}`; enabling it reveals a **folder name** field (default `unsorted`).
+
+| Term | Rendering |
+|---|---|
+| match no priority tag | zh-CN 没有匹配到优先标签 · zh-TW 沒有符合優先標籤 · ja 優先タグに一致しない · ko 우선순위 태그와 일치하지 않는 · fr sans tag prioritaire · de ohne passenden Prioritäts-Tag · es sin etiqueta prioritaria · ru без совпадения с приоритетным тегом · he ללא התאמה לתגית עדיפות |
+| folder (name) | zh-CN 文件夹 / 文件夹名称 · zh-TW 資料夾 / 資料夾名稱 · ja フォルダ / フォルダ名 · ko 폴더 / 폴더 이름 · fr dossier / nom du dossier · de Ordner / Ordnername · es carpeta / nombre de la carpeta · ru папка / имя папки · he תיקייה / שם התיקייה |
+| organized again | zh-CN 重新整理 · zh-TW 重新整理 · ja 再整理 · ko 다시 정리 · fr réorganisé · de erneut organisiert · es se vuelva a organizar · ru организована заново · he יאורגן מחדש |
+
+- **The label must not name the folder.** The folder is user-configurable, so the copy says
+  "one folder" and lets the field supply the name; the first cut hardcoded 'Unsorted' and
+  read wrong as soon as the user renamed it.
+- **The two groups stay distinct**: models that *match no priority tag* go to the fallback
+  folder, while models *with no tags* keep their current handling (`no tags`). Every locale
+  keeps that second sentence — dropping it implies untagged models are moved too.
+- `{first_tag}` and `{base_model}/{first_tag}` appear verbatim (R2). The folder-name part of
+  the example is prose and is translated (`<文件夹名称>`, `<nom du dossier>`, …). Hebrew
+  avoids angle brackets around the Hebrew phrase and spells the example out
+  (`{base_model} ואחריו שם התיקייה`) so bidi does not mirror the brackets.
+- The field's placeholder is the literal default `unsorted` — a path value, not prose, so it
+  is never translated.
+- Register follows each file's norm: 你 (zh-CN), 您 (zh-TW), Sie (de), tú (es), вы (ru).
 
 ### Sidecar storage feature (centralized `.metadata.json` / preview storage)
 
@@ -672,6 +881,14 @@ the locale's "moved" verb swapped for its "renamed" verb, and the toasts mirror 
 | Apply to Library Now (button) | zh-CN 立即应用到库 · zh-TW 立即套用至模型庫 · ja ライブラリに今すぐ適用 · ko 지금 라이브러리에 적용 · fr Appliquer à la bibliothèque maintenant · de Jetzt auf Bibliothek anwenden · es Aplicar a la biblioteca ahora · ru Применить к библиотеке сейчас · he החל על הספרייה כעת |
 | Restore original filenames (modal title / button) | zh-CN 恢复原始文件名？/ 恢复原始文件名 · zh-TW 要還原原始檔案名稱嗎？/ 還原原始檔案名稱 · ja 元のファイル名を復元しますか？/ 元のファイル名を復元 · ko 원본 파일명을 복원하시겠습니까? / 원본 파일명 복원 · fr Restaurer les noms de fichier d'origine ? / Restaurer les noms de fichier d'origine · de Ursprüngliche Dateinamen wiederherstellen? / Ursprüngliche Dateinamen wiederherstellen · es ¿Restaurar los nombres de archivo originales? / Restaurar nombres de archivo originales · ru Восстановить исходные имена файлов? / Восстановить исходные имена файлов · he לשחזר שמות קבצים מקוריים? / שחזר שמות קבצים מקוריים |
 | "renamed" (progress/toast counter) | zh-CN 已重命名 · zh-TW 已重新命名 · ja リネーム · ko 이름 변경 · fr renommés · de umbenannt · es renombrados · ru переименовано · he שונו שמותם |
+| the selection (scoped apply scope) | zh-CN 所选模型 · zh-TW 所選模型 · ja 選択中のモデル · ko 선택한 모델 · fr la sélection · de die Auswahl · es la selección · ru выбранным моделям · he הבחירה |
+| this folder (scoped apply scope) | zh-CN 此文件夹 · zh-TW 此資料夾 · ja このフォルダ · ko 이 폴더 · fr ce dossier · de diesen Ordner · es esta carpeta · ru этой папке · he התיקייה הזו |
+
+The two scope strings slot into the progress sentence `Applying filename template to {type}...`
+(ru `к {type}`, de `auf {type}`), so ru/de use the case that fits that preposition
+(выбранным моделям / этой папке, die Auswahl / diesen Ordner); the success toast
+(`toast.loras.filenameTemplateScopedSuccess`) deliberately carries only `{count}` so the
+scope never needs a second grammatical case.
 
 ### Chip reordering (model tags / trigger words)
 
@@ -806,6 +1023,25 @@ that form fits a tooltip (ru shortens both toggle labels to bare «Галере�
 | gallery / vertical list (option labels) | zh-CN 画廊 / 纵向列表 · zh-TW 圖庫 / 垂直清單 · ja ギャラリー / 縦並びリスト · ko 갤러리 / 세로 목록 · fr Galerie / Liste verticale · de Galerie / Vertikale Liste · es Galería / Lista vertical · ru Галерея / Вертикальный список · he גלריה / רשימה אנכית |
 | gallery view / list view (toggle tooltips) | zh-CN 画廊视图 / 列表视图 · zh-TW 圖庫檢視 / 清單檢視 · ja ギャラリー表示 / リスト表示 · ko 갤러리 보기 / 목록 보기 · fr Vue galerie / Vue liste · de Galerieansicht / Listenansicht · es Vista de galería / Vista de lista · ru Галерея / Список · he תצוגת גלריה / תצוגת רשימה |
 
+### Card preview feature (hover cycling)
+
+Cards with a static preview crossfade through the model's example images after a hover dwell,
+configured by the Settings → Interface section `settings.sections.cardPreview` /
+`settings.cardPreview.*` (a toggle plus an interval select). The copy reuses each locale's fixed
+"card" noun and "example images" noun; "cycle" here is the automatic image rotation, so
+zh-CN/zh-TW use 轮播 / 輪播 rather than the manual `help.shortcuts.entries.cycleMedia` "switch".
+The interval options keep the locale's unit notation ("2 s" in the Latin locales, 2 секунды ru,
+2 שניות he, 2秒 ja, 2초 ko, 2 秒 zh; 1.5 uses the locale's decimal separator — 1,5 in de/es/fr/ru,
+1.5 elsewhere) and top out at "Relaxed" as a pace word
+(Gemächlich, Pausado, Posé, Неспешный, נינוח, のんびり, 느긋함, 舒缓/舒緩).
+
+| Term | Rendering |
+|---|---|
+| Card Preview (section title) | zh-CN 卡片预览 · zh-TW 卡片預覽 · ja カードプレビュー · ko 카드 미리보기 · fr Aperçu des cartes · de Kartenvorschau · es Vista previa de tarjeta · ru Превью карточек · he תצוגה מקדימה של כרטיסים |
+| Cycle Example Images on Hover | zh-CN 悬停时轮播示例图片 · zh-TW 滑鼠懸停時輪播範例圖片 · ja ホバー時に例画像を切り替え · ko 호버 시 예시 이미지 전환 · fr Faire défiler les images d'exemple au survol · de Beispielbilder bei Hover durchblättern · es Cambiar imágenes de ejemplo al pasar el ratón · ru Переключать примеры изображений при наведении · he עבור בין תמונות דוגמה בריחוף |
+| Cycle Interval | zh-CN 轮播间隔 · zh-TW 輪播間隔 · ja 切り替え間隔 · ko 전환 간격 · fr Intervalle de défilement · de Wechselintervall · es Intervalo de cambio · ru Интервал переключения · he מרווח החלפה |
+| interval options (fast / normal / relaxed) | zh-CN 快 / 正常 / 舒缓 · zh-TW 快 / 正常 / 舒緩 · ja 速い / 標準 / のんびり · ko 빠름 / 보통 / 느긋함 · fr Rapide / Normal / Posé · de Schnell / Normal / Gemächlich · es Rápido / Normal / Pausado · ru Быстрый / Обычный / Неспешный · he מהיר / רגיל / נינוח |
+
 ### Scoped scan and root availability
 
 A refresh can be restricted to one model root (the Refresh ▾ menu) or one folder (the sidebar
@@ -835,17 +1071,17 @@ the *root*, never a property of the models inside it, which stay in the library.
 The manual Refresh dialog renders its status line from `common.scanProgress.*`. During the
 reconcile walk the backend does not know the real file count yet (counting *is* the walk), so
 the client shows the roots being walked plus a running count instead of a `processed/total`
-ratio: `Checking for changes... G:, Y: (12,345 files) | ~3 min remaining`. The bar covers
-0-50 % for the walk and 50-99 % for the new-file pass.
+ratio: `Checking for changes... G:, Y: (12,345 files)`. The ETA appears on a separate line
+below the bar. The bar covers 0-50 % for the walk and 50-99 % for the new-file pass.
 
 | Term | Rendering |
 |---|---|
 | `walkFiles` ("{count} files") | zh-CN {count} 个文件 · zh-TW {count} 個檔案 · ja {count} 件のファイル · ko 파일 {count}개 · fr {count} fichiers · de {count} Dateien · es {count} archivos · ru {count} файл(ов) · he {count} קבצים |
 
-`walkFiles` is a **fragment, not a sentence**: the root labels, the `(` `)`, the ` | ` before
-the ETA and the ETA text itself all come from `static/js/api/baseModelApi.js`, so no locale
-carries punctuation here (the ASCII parentheses match the sibling `stages.process_models`
-count, `(5/10)`). `{count}` is substituted with an already-formatted number
+`walkFiles` is a **fragment, not a sentence**: the root labels and the `(` `)` come from
+`static/js/api/baseModelApi.js`, so no locale carries punctuation here (the ASCII parentheses
+match the sibling `stages.process_models` count, `(5/10)`). The separate ETA element uses the
+existing localized ETA strings without adding a separator. `{count}` is substituted with an already-formatted number
 (`toLocaleString()`), so no locale adds its own digit grouping. "files" means the **model
 files the walk looked at**, not every file on disk — the noun mirrors each locale's
 `stages.count_models` rendering, and `ru` uses the `файл(ов)` form because the count ticks
@@ -869,6 +1105,296 @@ noun; "recipes" uses the R4 noun in its plain plural (fr keeps `Recipes`).
 Both keys are passed a pre-formatted count (`formatCountExact`), so no locale adds its own
 digit grouping; `ko` needs no `의` because the count follows the noun directly, as in
 `rootModels`.
+
+### First-run welcome page and fetch-status copy
+
+The first launch gates the library scan behind a welcome page (`firstRun.*`, 30 keys): it lists
+the scanned libraries with their model counts, offers the sidecar-storage choice, and starts or
+defers the initial scan. The same feature series added the initialization failure state
+(`initialization.error.*`), the bulk metadata fetch's rate-limit copy
+(`modals.metadataFetchSummary.rateLimitedNotice`, `toast.api.metadataFetchRateLimited`), the
+post-scan banner prompting the first fetch (`banners.bulkFetchPrompt.*`), the two download-modal
+link errors (`modals.download.errors.linkedFile*`) and the duplicate-delete follow-ups
+(`toast.duplicates.deletePartialFailed` / `.cacheUpdateFailed`).
+
+Most of these strings are assembled from existing renderings rather than new terms:
+
+| Term | Rendering |
+|---|---|
+| "Welcome to LoRA Manager" (`firstRun.title`) | byte-identical to `onboarding.languageSelection.title` in every locale |
+| `firstRun.libraries.*` | the model-type names of `header.navigation.*` — zh-CN/zh-TW/ja/ko keep the **singular** `LoRA` / `Checkpoint` / `Embedding`, the Latin locales keep the plurals; `other` uses the "Other Models" `other.title` rendering |
+| `firstRun.libraryStats` ("{count} models · {size}") | the "models" count shape of `loras.controls.refresh.rootModels` (ko `모델 {count}개`, ru `{count} модел(ей)`); the middle-dot separator stays verbatim |
+| `estimate` scan time (`~{minutes} min`) | the `common.scanProgress.eta.minutes` abbreviation (de `Min.`, fr `min`, ru `мин`) |
+| "recommended" | zh-CN 推荐 · zh-TW 建議 · ja 推奨 · ko 권장 · fr recommandé · de empfohlen · es recomendado · ru рекомендуется · he מומלץ |
+| `rootMissing` ("Directory not found") | the `recipes.batchImport.directory` noun (zh-CN 目录 · zh-TW 目錄 · ja フォルダ · ko 폴더 · fr dossier · de Verzeichnis · es directorio · ru папка · he תיקייה) with the `sidebar.deleteFolderModal.missingTitle` "not found" shape |
+| directory (of the centralized sidecar path) | zh-CN 目录 · zh-TW 目錄 · ja ディレクトリ · ko 디렉터리 · fr dossier · de Verzeichnis · es directorio · ru каталог · he תיקייה |
+| metadata storage | zh-CN 元数据存储 · zh-TW 中繼資料儲存 · ja メタデータの保存 · ko 메타데이터 저장 · fr Stockage des métadonnées · de Metadaten-Speicherung · es Almacenamiento de metadatos · ru Хранение метаданных · he אחסון מטא-נתונים |
+| rate limit (of the metadata provider) | zh-CN 速率限制 · zh-TW 速率限制 · ja レート制限 · ko 속도 제한 · fr limite de débit · de Ratenlimit · es límite de solicitudes · ru лимит запросов · he מגבלת קצב |
+| bulk-fetch banner title | zh-CN 让你的模型库焕发生机 · zh-TW 讓您的模型庫煥發生機 · ja ライブラリに命を吹き込もう · ko 라이브러리에 생기를 불어넣으세요 · fr Donnez vie à votre bibliothèque · de Erwecken Sie Ihre Bibliothek zum Leben · es Dale vida a tu biblioteca · ru Вдохните жизнь в свою библиотеку · he החייה את הספרייה שלך |
+| defer ("Later") / banner ("Maybe Later") | zh-CN 稍后 / 以后再说 · zh-TW 稍後 / 稍後再說 · ja 後で / また今度 · ko 나중에 / 나중에 하기 · fr Plus tard / Peut-être plus tard · de Später / Vielleicht später · es Más tarde / Quizás más tarde · ru Позже / Может быть, позже · he מאוחר יותר / אולי מאוחר יותר |
+
+- The two rate-limit strings name the **Fetch** action in prose. Where `en` quotes it
+  (`Re-run "Fetch from Civitai"`), the locale quotes its own `loras.controls.fetch.title`
+  value verbatim with its UI-label quoting style (zh-CN “ ”, zh-TW/ja 「 」, ko `' '`,
+  fr « … », de „ … “, es/ru/he «…») — zh-TW therefore quotes its existing
+  「從 CivitAI 取得 metadata」 label rather than inventing a second rendering of it.
+  `toast.duplicates.cacheUpdateFailed` quotes `loras.controls.refresh.full` the same way.
+- `toast.api.metadataFetchRateLimited` keeps the en "updated {success} of {total}" clause in
+  each locale's own "N of M" shape; `toast.duplicates.deletePartialFailed` mirrors
+  `toast.duplicates.deleteFailed` with the `{failed}` count inserted before the `{type}` noun
+  (ko puts the count after it, ja puts the count on the selected items).
+- `firstRun.description`, `.sidecar.alongside.description` and `.centralized.description`
+  name the sidecar files, so they use the Sidecar storage row's "sidecar" and "alongside model
+  files" renderings plus the §5 "metadata" noun; the `.json` file suffix stays byte-identical.
+  `firstRun.sidecar.*` is the same choice as `settings.sidecarStorage.modeOptions.*` made
+  before the first scan, so the labels reuse those renderings and only the parenthetical
+  changes (`(recommended)` instead of `(default)` / "centralized storage").
+- `firstRun.language.label` reuses `common.language.select` (zh-CN keeps its 选择语言 verb
+  label rather than introducing a second rendering of "Language").
+
+### Workflows feature (page, folders, restore/update actions)
+
+The Workflows page (`workflows.*`) lists the ComfyUI workflow JSON files kept in their own
+library folders. **Workflow** is the §5 term per locale and never becomes a different noun;
+"workflow management" is the feature name, built from that noun plus the locale's management
+word (`Verwaltung` / `gestion` / `gestión` / `управление` / `ניהול`).
+
+| Term | Rendering |
+|---|---|
+| Workflows (page title / nav) | zh-CN 工作流 · zh-TW 工作流 · ja ワークフロー · ko 워크플로 · fr/de/es/ru/he Workflows |
+| workflow (noun in prose) | zh-CN 工作流 · zh-TW 工作流 · ja ワークフロー · ko 워크플로 · fr workflow · de Workflow · es workflow · ru workflow · he workflow |
+| Workflow Management (settings toggle) | zh-CN 工作流管理 · zh-TW 工作流管理 · ja ワークフロー管理 · ko 워크플로 관리 · fr Gestion des workflows · de Workflow-Verwaltung · es Gestión de workflows · ru Управление workflow · he ניהול workflow |
+| Workflow Folders / Workflow Paths | zh-CN 工作流文件夹 / 工作流路径 · zh-TW 工作流資料夾 / 工作流路徑 · ja ワークフローフォルダー / ワークフローパス · ko 워크플로 폴더 / 워크플로 경로 · fr Dossiers de workflows / Chemins de workflows · de Workflow-Ordner / Workflow-Pfade · es Carpetas de workflows / Rutas de workflows · ru Папки workflow / Пути workflow · he תיקיות workflow / נתיבי workflow |
+| Open in ComfyUI (card action and context menu) | zh-CN 在 ComfyUI 中打开 · zh-TW 在 ComfyUI 中開啟 · ja ComfyUIで開く · ko ComfyUI에서 열기 · fr Ouvrir dans ComfyUI · de In ComfyUI öffnen · es Abrir en ComfyUI · ru Открыть в ComfyUI · he פתח ב-ComfyUI |
+| Update from ComfyUI | zh-CN 从 ComfyUI 更新 · zh-TW 從 ComfyUI 更新 · ja ComfyUIから更新 · ko ComfyUI에서 업데이트 · fr Mettre à jour depuis ComfyUI · de Von ComfyUI aktualisieren · es Actualizar desde ComfyUI · ru Обновить из ComfyUI · he עדכן מ-ComfyUI |
+| Restore Downloaded Version | zh-CN 恢复已下载版本 · zh-TW 還原已下載版本 · ja ダウンロード済みバージョンを復元 · ko 다운로드한 버전 복원 · fr Restaurer la version téléchargée · de Heruntergeladene Version wiederherstellen · es Restaurar versión descargada · ru Восстановить загруженную версию · he שחזר את הגרסה שהורדה |
+
+- "CivitAI Workflow resources" keeps `Workflow` in Latin even in the CJK locales: it names
+  CivitAI's resource type (the §2 "Other Models" rule for model-type names), not this page.
+- `workflow_path` is a JSON key and stays byte-identical in every locale.
+- The workflow library is a single folder (`workflow_path`), so `noPaths.*` copy is
+  singular — "no workflow folder is configured", not "folders".
+- `noPaths.description` points at the **Settings → Library** workflow folder input; the same
+  input exists in plugin and standalone mode, so there is no mode-specific description.
+  `noPaths.hint` notes that the folder is separate from ComfyUI's built-in workflow list.
+  Neither mode shows a settings.json path or asks users to edit the file by hand.
+- `disabled.*` mirrors `other.disabled.*` sentence by sentence ("management is off", "Enable it
+  to …", "Failed to enable …"). `workflows.noPaths` keeps its own `openSettings` action and does
+  not mirror the `other.noPaths.*` standalone/model-path buttons.
+- Failure toasts carry `{message}` verbatim. CJK uses the full-width colon (`：`); ko and the
+  Latin/Cyrillic/Hebrew locales use ASCII (fr with its space, ` : `). The `restoring` loading
+  line follows each locale's existing "… in progress" shape (`recipesPathMigrating`).
+- Card actions name the workflow explicitly.
+  "Move Workflow to Folder": zh-CN 将工作流移动到文件夹 · zh-TW 將工作流移動到資料夾 · ja ワークフローをフォルダに移動 ·
+  ko 워크플로를 폴더로 이동 · fr Déplacer le workflow vers un dossier · de Workflow in Ordner verschieben ·
+  es Mover workflow a carpeta · ru Переместить workflow в папку · he העבר workflow לתיקייה.
+  "Delete Workflow" (menu label *and* delete-dialog title): zh-CN 删除工作流 · zh-TW 刪除工作流 ·
+  ja ワークフローを削除 · ko 워크플로 삭제 · fr Supprimer le workflow · de Workflow löschen ·
+  es Eliminar workflow · ru Удалить workflow · he מחק workflow.
+- The dialogs mirror each locale's model-dialog phrasing with the workflow noun: the delete
+  copy follows `modals.deleteModel.message`, the bulk copy follows `modals.bulkDelete.*`
+  ("Delete Multiple Workflows" / "workflows will be permanently deleted."), and the move root
+  label follows `modals.moveModel.selectModelRoot` + `modals.download.selectRootDirectory`
+  ("Select Workflow Root:" / "Select a workflow root directory"). The bulk move title is
+  "Move {count} Workflows": zh-CN 移动 {count} 个工作流 · zh-TW 移動 {count} 個工作流 ·
+  ja {count} 件のワークフローを移動 · ko {count}개의 워크플로 이동 · fr Déplacer {count} workflows ·
+  de {count} Workflows verschieben · es Mover {count} workflows · ru Переместить {count} workflow ·
+  he העבר {count} workflows.
+- Relink toasts reuse the workflow noun ("Workflow successfully re-linked to CivitAI" /
+  "… via CivitArchive") and keep each locale's existing `toast.contextMenu.relink*` shape.
+- Workflows have no exclusion concept, so there is no `workflows.*` exclude/restore copy: the
+  card menu, the global context menu entry and the excluded-view banner are all absent on that
+  page (recipes are handled the same way).
+- Page chrome names the collection, not models: the header filter panel title is
+  `workflows.filter.title` ("Filter Workflows": zh-CN 筛选工作流 · zh-TW 篩選工作流 ·
+  ja ワークフローをフィルタ · ko 워크플로 필터 · fr Filtrer les workflows · de Workflows filtern ·
+  es Filtrar workflows · ru Фильтр workflow · he סינון workflows) and the bulk guard is
+  `workflows.bulk.noSelection` ("No workflows selected"). The Recipes page mirrors this with
+  `recipes.filter.title` ("Filter Recipes") and `recipes.bulk.noSelection`, following the §4
+  Recipe noun per locale (配方 / 配方 / レシピ / 레시피 / Recipe / Rezept / receta / рецепт / מתכון).
+
+### Wildcards feature (library folder, activation, resource cards)
+
+Prompts reference a named value list through `__key__` syntax; those lists are *wildcards*, and
+`wildcard` is the domain noun across the page, the nav entry, the settings toggle and the toasts.
+It is not a model type or a brand, so R3 does not force Latin — but each locale fixes one
+rendering and keeps it everywhere (R5):
+
+| Term | Rendering |
+|---|---|
+| Wildcard(s) (noun, page title / nav) | zh-CN / zh-TW 通配符 · ja ワイルドカード · ko 와일드카드 · de Wildcard(s) · fr wildcard(s) · es comodín / comodines · ru вайлдкард(ы) · he ויילדקארד(ים) |
+| Wildcard resource(s) | zh-CN 通配符资源 · zh-TW 通配符資源 · ja ワイルドカードリソース · ko 와일드카드 리소스 · de Wildcard-Ressource(n) · fr ressource(s) wildcard · es recurso(s) de comodines · ru ресурс(ы) вайлдкардов · he משאב(י) ויילדקארד |
+| Wildcard key(s) / value(s) | zh-CN 通配符键 / 值 · zh-TW 通配符鍵 / 值 · ja ワイルドカードキー / 値 · ko 와일드카드 키 / 값 · de Wildcard-Schlüssel / Werte · fr clé(s) de wildcard / valeurs · es clave(s) de comodín / valores · ru ключ(и) вайлдкардов / значения · he מפתח(ות) ויילדקארד / ערכים |
+| Activate / Deactivate | zh-CN 启用 / 停用 · zh-TW 啟用 / 停用 · ja 有効化 / 無効化 · ko 활성화 / 비활성화 · de aktivieren / deaktivieren · fr activer / désactiver · es activar / desactivar · ru активировать / деактивировать · he הפעל / השבת |
+| Active / Inactive (filter chips) | zh-CN 已启用 / 未启用 · zh-TW 已啟用 / 未啟用 · ja 有効 / 無効 · ko 활성 / 비활성 · de Aktiv / Inaktiv · fr Actives / Inactives · es Activos / Inactivos · ru Активные / Неактивные · he פעילים / לא פעילים |
+| Wildcard library folder (settings) | zh-CN 通配符库文件夹 · zh-TW 通配符庫資料夾 · ja ワイルドカードライブラリフォルダー · ko 와일드카드 라이브러리 폴더 · de Wildcard-Bibliotheksordner · fr Dossier de bibliothèque des wildcards · es Carpeta de biblioteca de comodines · ru Папка библиотеки вайлдкардов · he תיקיית ספריית ויילדקארד |
+
+- Rendering rationale: Chinese translates it (通配符 is the established term), Japanese and Korean
+  keep the loanword in kana/hangul (ワイルドカード / 와일드카드), German and French keep the loanword
+  — German hyphen-compounds it like the existing `Wildcard-Muster` in
+  `settings.autoOrganizeExclusions.help` (`Wildcard-Ressourcenverwaltung`,
+  `Wildcard-Bibliotheksordner`, `Wildcard-Schlüssel`), French writes it lowercase (`wildcard`,
+  plural `wildcards`, used as a modifier in compounds: *ressources wildcard*, *clés des
+  wildcards*) — Spanish uses the native *comodín*, and Russian/Hebrew transliterate (вайлдкард /
+  ויילדקארד) because the noun has to decline and pluralize in running prose (ru compounds take the
+  genitive plural: *библиотека вайлдкардов*, *ключи вайлдкардов*).
+- Activation is a state of a *resource*: "Activate" turns that resource's keys on for ComfyUI,
+  "Deactivate" turns them off. The pair is its own verb set and does not reuse the generic
+  enable/disable copy where that would read as a settings switch (zh-CN 启用/停用 for the resource
+  rather than 启用/禁用; ja 有効化/無効化; ko 활성화/비활성화).
+- "key" is a named wildcard entry (`characters/fantasy`), never a keyboard key or a password;
+  "value(s)" is the list it resolves to. "prefix" renders as 键前缀 / 鍵前綴 / プレフィックス /
+  접두사 / Schlüsselpräfix / préfixe de clé / prefijo de clave / префикс ключа / קידומת מפתח.
+- Literal syntax stays verbatim: `__key__` (including the sentence in
+  `wildcards.messages.unreferenceableKeys`) is byte-identical in every locale, and
+  `wildcards.activation.namespacePlaceholder` keeps `characters/fantasy` — only the "e.g." part is
+  localized (例如 / 例如 / 例： / 예: / z. B. / ex. / p. ej. / напр. / לדוגמה).
+  `settings.folderSettings.wildcardFolderPlaceholder` is a path example and is byte-identical to
+  `en.json` (§6).
+- `wildcards.noPaths.description` points at **Settings → Library** and quotes that path the way
+  the locale already quotes it in `other.disabled.hint`: “设置 > 库”, 「設定 > 模型庫」,
+  「設定 > ライブラリ」, 설정 > 라이브러리, `Einstellungen > Bibliothek`,
+  `Paramètres > Bibliothèque`, `Configuración > Biblioteca`, «Настройки > Библиотека»,
+  הגדרות > ספרייה (plain, where the locale adds no quotes).
+- Mode sentences: "Standalone mode" reuses the existing renderings (`Standalone-Modus`,
+  `mode autonome`, `modo independiente`, `автономный режим`, `מצב עצמאי`, 独立模式 / 獨立模式,
+  スタンドアロンモード, 독립 실행 모드); "ComfyUI plugin mode" follows the plugin wording of
+  `settings.sidecarStorage.*` (Plugin-Modus / mode plugin / modo plugin / режим плагина /
+  מצב תוסף / 插件模式 / 插件模式 / プラグインモード / 플러그인 모드).
+- Failure strings carry `{message}` verbatim and follow the colon rule: full-width `：` in
+  zh-CN / zh-TW / ja, ASCII `: ` in ko, de, es, ru, he and ` : ` in fr.
+- Count fragments mirror the sibling modals: `wildcards.modals.bulkDelete.countMessage` is the
+  continuation after a number the template renders itself, exactly like
+  `modals.bulkDelete.countMessage` (通配符将被永久删除。 / 개의 와일드카드가 … /
+  "wildcards will be permanently deleted."). Bulk toasts pluralize on `{count}`
+  (`{count} Wildcard-Ressourcen aktiviert.`, `{count} ressources wildcard activées.`) and the
+  CJK/ru/he count words follow the existing toast practice (`와일드카드 리소스 {count}개`,
+  `Обновлено ресурсов: {count}`, `הופעלו {count} משאבי ויילדקארד`).
+- "manual wildcards" (files dropped into the manual wildcards folder, outside the managed library)
+  keeps each locale's word for manual (手动 / 手動 / 手動 / 수동 / manuell / manuel(s) /
+  manual(es) / ручной / ידני), as in `wildcards.disabled.hint` and
+  `settings.folderSettings.enableWildcardsHelp`.
+- The card-grid redesign that replaced the standalone resource-library panel left 25 strings
+  without a call site: the whole `wildcards.library.*` and `wildcards.add.*` objects, nine
+  `wildcards.messages.*` toasts for the retired download/import/delete flows, plus
+  `wildcards.card.values` and `wildcards.actions.delete` (the context menu uses
+  `common.actions.delete`). They were removed from `en.json` and every locale
+  (`sync_translation_keys.py` deletes obsolete keys). If that panel returns, its strings rendered
+  "Resource Library" as 资源库 / 資源庫 / リソースライブラリ / 리소스 라이브러리 /
+  Ressourcenbibliothek / Bibliothèque de ressources / Biblioteca de recursos / Библиотека
+  ресурсов / ספריית משאבים.
+- Two keys look unreferenced but are not: `wildcards.modals.bulkDelete.title` / `.message` /
+  `.countMessage` are built at run time in `BulkManager.js` from `${keyPrefix}.*`. And
+  `wildcards.standaloneNotice` really is unused — it is kept because it documents the
+  standalone-mode limitation and reads like a missing render rather than dead copy.
+- `wildcards.actions.activateWithOptions` ends with ASCII `...` (the "opens a menu" marker), not
+  U+2026.
+
+### Auto-organize preview feature (dry-run dialog)
+
+The bulk auto-organize flow can preview a run before anything moves: a scope line
+(`{scope} · {count} models`), Will move / Skipped / Issues stat cards, one tab per list (Moves,
+Skipped, Issues) with search and `{from}–{to} of {total}` pagination, the organization rule
+(path template or flat structure) and a footnote saying execution re-plans from the library's
+current state. The dialog borrows its vocabulary instead of introducing new nouns: "Skipped"
+from `modals.sidecarMigrationResult.statSkipped`, "Copy Report" from
+`modals.rematchSummary.copyReport`, "Location" from `modals.model.metadata.location`, "Flat
+Structure" from `settings.downloadPathTemplates.templateOptions.flatStructure`, and
+auto-organize from `settings.sections.autoOrganize` / `loras.bulkOperations.autoOrganizeProgress`.
+
+| Term | Rendering |
+|---|---|
+| `statWillMove` ("Will move") | zh-CN 待移动 · zh-TW 待移動 · ja 移動予定 · ko 이동 예정 · fr À déplacer · de Zu verschieben · es Por mover · ru Будет перемещено · he יועברו |
+| `statIssues` ("Issues") | zh-CN 问题 · zh-TW 問題 · ja 問題 · ko 문제 · fr Problèmes · de Probleme · es Problemas · ru Проблемы · he בעיות |
+| `movesTab` ("Moves") | zh-CN 移动 · zh-TW 移動 · ja 移動 · ko 이동 · fr Déplacements · de Verschiebungen · es Movimientos · ru Перемещения · he העברות |
+| "planned move collision" (reason chip) | zh-CN 计划移动冲突 · zh-TW 計畫移動衝突 · ja 移動計画の衝突 · ko 이동 계획 충돌 · fr Collision de déplacements prévus · de Kollision geplanter Verschiebungen · es Colisión de movimientos previstos · ru Конфликт запланированных перемещений · he התנגשות בהעברות מתוכננות |
+| "outside library roots" (reason chip) | zh-CN 库根目录之外 · zh-TW 模型庫根目錄之外 · ja ライブラリルート外 · ko 라이브러리 루트 밖 · fr En dehors des racines de la bibliothèque · de Außerhalb der Bibliotheks-Stammverzeichnisse · es Fuera de las raíces de la biblioteca · ru Вне корней библиотеки · he מחוץ לשורשי הספרייה |
+
+- The nine `reasons.*` chips are **fragments, not sentences**: they sit next to the model name
+  in a small badge, so no locale adds a trailing period and each keeps the source's short
+  phrasing (`already_organized` reuses the locale's own "organized" verb).
+- `pageStatus` keeps the source's en dash (`{from}–{to} of {total}`) but the locale's own "N of
+  M" shape: zh `第 {from}–{to} 项，共 {total} 项`, zh-TW `第 … 項，共 … 項`,
+  ja `{total} 件中 {from}–{to} 件`, ko `전체 {total}개 중 {from}–{to}번째`, fr `… sur …`,
+  de `… von …`, es `… de …`, ru `… из …`, he `… מתוך …`.
+- `scope` keeps the middle dot `·` verbatim; its label is the locale's word for the range of
+  affected models (zh-CN 范围 · zh-TW 範圍 · ja 対象 · ko 범위 · fr Périmètre · de Umfang ·
+  es Alcance · ru Область · he היקף), and the two values it can receive are the locale's
+  "selected models" / "all models" (`scopeSelected` / `scopeAll`, mirroring
+  `modals.rematchSummary.scope_bulk` / `.scope_global`).
+- "library root" composes each locale's existing library + root nouns (zh-CN 库根目录 ·
+  zh-TW 模型庫根目錄 · ja ライブラリルート · ko 라이브러리 루트 · fr racine de la bibliothèque ·
+  de Bibliotheks-Stammverzeichnis · es raíz de la biblioteca · ru корень библиотеки ·
+  he שורש הספרייה). German keeps the hyphenated `Stammverzeichnis` compound used by
+  `sidebar.modelRoot`; do not substitute a bare "Wurzel".
+- `apply` is the locale's plain organize verb plus the count (zh 整理 · ja 整理 · ko 정리 ·
+  fr Organiser · de Organisieren · es Organizar · ru Организовать · he ארגן); the disabled
+  `noMoves` label negates the same verb. `copyReport` and `retry` stay byte-identical to their
+  sibling keys in `modals.rematchSummary` / `initialization.error`.
+
+### Duplicates manager (keeper controls and deletion safeguards)
+
+The duplicates view (models and recipes share `DuplicatesViewManager`) selects cards for
+deletion, deletes the selection as one undoable batch, and asks for explicit acknowledgement
+when the selection would empty whole groups. The copy reuses the existing duplicate nouns
+(`duplicates.found`, `recipes.duplicates.*`) and the folder sidebar's **copy** row (§2,
+"Multi-root folder operations"); only the keeper button and the toolbar label are new surface.
+
+| Term | Rendering |
+|---|---|
+| keep this (per-card button) | zh-CN 保留此项 · zh-TW 保留此項 · ja これを保持 · ko 이 항목 유지 · fr Garder cet élément · de Dieses behalten · es Mantener este elemento · ru Оставить этот элемент · he שמור פריט זה |
+| keep latest versions (banner button) | zh-CN 保留最新版本 · zh-TW 保留最新版本 · ja 最新バージョンを保持 · ko 최신 버전 유지 · fr Garder les dernières versions · de Neueste Versionen behalten · es Mantener versiones más recientes · ru Оставить последние версии · he שמור גרסאות אחרונות |
+| delete selected duplicates (dialog title) | zh-CN 删除已选重复项 · zh-TW 刪除所選重複項 · ja 選択した重複を削除 · ko 선택한 중복 삭제 · fr Supprimer les doublons sélectionnés · de Ausgewählte Duplikate löschen · es Eliminar los duplicados seleccionados · ru Удалить выбранные дубликаты · he מחק כפילויות נבחרות |
+| exit duplicates (toolbar button) | zh-CN 退出重复项 · zh-TW 離開重複項 · ja 重複を終了 · ko 중복 종료 · fr Quitter les doublons · de Duplikate beenden · es Salir de duplicados · ru Выйти из дубликатов · he צא מכפילויות |
+| item (a selected card) | reuse the undo copy: zh-CN 项目 · zh-TW 項目 · ja 項目 · ko 항목 · fr élément · de Element · es elemento · ru элемент · he פריט |
+
+- `modals.deleteDuplicates.countMessage` is the continuation after the count span the template
+  renders (same shape as `modals.bulkDelete.countMessage`), so it starts with the plural noun
+  that follows the number. It quotes the Undo action with each locale's UI-label quoting style
+  and reuses `toast.undo.action` (zh-CN “撤销”, zh-TW/ja 「復原」/「元に戻す」, ko '실행 취소',
+  fr « Annuler », de „Rückgängig“, es «Deshacer», ru «Отменить», he «בטל»).
+- `emptyGroupsWarning` carries `{count}` — the number of duplicate **groups** the selection
+  would empty, not the number of selected items — and keeps the group noun of
+  `duplicates.found`. `emptyGroupsConfirm` is the acknowledgement checkbox that enables the
+  delete button; it is a full sentence with a period in every locale.
+- `duplicates.deleting` is the loading line; it follows the count-with-verb shape of
+  `toast.models.bulkUnfavoriteUpdating` (de "Lösche {count} …", fr "Suppression de {count} …",
+  es "Eliminando {count} …", ru "Удаление {count} …", zh "正在删除 {count} …").
+- `duplicates.exitDuplicates` replaces the "Find Duplicates" toolbar label while duplicate mode
+  is on; the banner's `duplicates.exitMode` button is a separate, unchanged string. Keep it
+  short — it is a toolbar label.
+- `duplicates.noGroups` is the models page's empty state once the last group is resolved; the
+  recipes page keeps `recipes.duplicates.noGroups`, which describes the matching basis instead.
+
+### Precision override feature (weight precision / quantization level)
+
+Precision is stored as `quantization` (`FP8`, `NVFP4`, `INT8`, `Q4_K_M`, …) with a
+`quantization_source` of `auto` or `manual`. The card footer's quant badge and the context
+menu's **Edit Precision** entry open one editor popover (`QuantizationEditor.js`); a manual
+value is relink- and rescan-proof, and the badge's hover text says so (`quantManual`, identical
+to `precisionManualHint`). The editor's strings live under `modals.model.*` because that is
+where the popover was designed to hang, even though the visible entry points are the card and
+the context menu. The source keeps two nouns on purpose: the editor surface says **Precision**,
+while the older layout setting `settings.layoutSettings.showQuantizationOnCard` stays
+**Quantization** because it names the badge itself — do not merge them in `en.json`.
+
+| Term | zh-CN | zh-TW | ja | ko | fr | de | es | ru | he |
+|---|---|---|---|---|---|---|---|---|---|
+| Precision | 精度 | 精度 | 精度 | 정밀도 | Précision | Präzision | Precisión | Точность | דיוק |
+| Auto (automatic detection) | 自动 | 自動 | 自動 | 자동 | Auto | Auto | Auto | Авто | אוטומטי |
+| Reset to Auto (editor button) | 重置为自动 | 重設為自動 | 自動に戻す | 자동으로 재설정 | Réinitialiser sur Auto | Auf Auto zurücksetzen | Restablecer a Auto | Сбросить на «Авто» | החזר לאוטומטי |
+
+- `precisionAuto` is the input **placeholder** (the field holds the current value, and the hint
+  below it marks a manual one), so it reuses each locale's `header.theme.auto` rendering.
+- The manual hint reuses the locale's existing **relink** and **scan** verbs instead of
+  inventing per-feature ones: fr relier à nouveau / analyser, de erneutes Verknüpfen / Scannen,
+  es volver a vincular / escanear, ru пересвязывание / сканирование, he קישור מחדש / סריקה
+  חוזרת, ja 再リンク / 再スキャン, ko 다시 연결 / 다시 스캔, zh 重新关联 / 重新扫描 (zh-TW
+  重新連結 / 重新掃描).
+- Both `editPrecision` labels read the same in every locale: CJK has no capitalisation to carry
+  the source's Title/sentence-case split, and the Latin and Hebrew locales sentence-case this
+  action anyway.
+- The toasts follow the sibling `baseModelUpdated` / `baseModelUpdateFailed` shapes.
 
 ---
 
@@ -952,8 +1478,7 @@ URL placeholders are the exception). As of the 2026-08 sweep, **all previously u
 blocks are translated** in every locale: `recipes.batchImport.*` + `toast.recipes.batchImport*`
 (fr/de/es/ru/he/ja/ko), `banners.communitySupport.*`, `modals.model.license.*`,
 `globalContextMenu.fetchMissingLicenses.*`, the `doctor.*` issue/action/label subset,
-`toast.settings.libraryLoadFailed` / `libraryActivateFailed`, `toast.api.moveFailed`,
-`settings.extraFolderPaths.restartRequired`, `toast.recipes.recipeSaved`,
+`toast.api.moveFailed`, `settings.extraFolderPaths.restartRequired`, `toast.recipes.recipeSaved`,
 `sidebar.dragDrop.moveUnsupported`, `checkpoints.modelTypes.diffusion_model`
 (ja/ko keep the English loanword), `initialization.recipes.title`.
 

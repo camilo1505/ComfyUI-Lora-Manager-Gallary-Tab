@@ -4,6 +4,7 @@ import json
 import logging
 import random
 from typing import Optional, Dict, Tuple, Any, List, Sequence
+from ..utils.constants import is_empty_placeholder_hash
 from .downloader import get_downloader
 from .errors import RateLimitError, ResourceNotFoundError
 
@@ -273,6 +274,11 @@ class SQLiteModelMetadataProvider(ModelMetadataProvider):
         
     async def get_model_by_hash(self, model_hash: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """Find model by hash value from SQLite database"""
+        if is_empty_placeholder_hash(model_hash):
+            # The archive database is built from remote metadata and may carry
+            # entries keyed by the zero-byte digest; that value identifies no
+            # local file, so it is never resolved (issue #1162).
+            return None, "Model not found"
         async with self._aiosqlite.connect(self.db_path) as db:
             # Look up in model_files table to get model_id and version_id
             query = """
@@ -344,6 +350,8 @@ class SQLiteModelMetadataProvider(ModelMetadataProvider):
                 }
                 # Update with any additional data
                 version_entry.update(version_data)
+                if row["published_at"] and not version_entry.get("publishedAt"):
+                    version_entry["publishedAt"] = row["published_at"]
                 model_versions.append(version_entry)
                 
             return {
@@ -418,7 +426,7 @@ class SQLiteModelMetadataProvider(ModelMetadataProvider):
     async def _get_version_with_model_data(self, db, model_id, version_id) -> Optional[Dict[str, Any]]:
         """Helper to build version data with model information"""
         # Get version details
-        version_query = "SELECT name, base_model, data FROM model_versions WHERE id = ? AND model_id = ?"
+        version_query = "SELECT name, base_model, data, published_at FROM model_versions WHERE id = ? AND model_id = ?"
         cursor = await db.execute(version_query, (version_id, model_id))
         version_row = await cursor.fetchone()
         
@@ -459,6 +467,8 @@ class SQLiteModelMetadataProvider(ModelMetadataProvider):
             
             # Add any additional fields from version data
             result.update(version_data)
+            if version_row["published_at"] and not result.get("publishedAt"):
+                result["publishedAt"] = version_row["published_at"]
             
             # Attach files associated with this version from model_files table
             files_query = """

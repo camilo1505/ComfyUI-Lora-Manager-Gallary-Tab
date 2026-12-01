@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import io
+import ipaddress
 import json
 import logging
 import time
@@ -23,8 +25,8 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from urllib.parse import quote
-from typing import Any, Awaitable, Callable, Dict, Mapping, Protocol, Sequence
+from urllib.parse import parse_qs, quote, unquote, urlparse
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Protocol, Sequence
 
 from aiohttp import web
 
@@ -34,8 +36,13 @@ from ...services.metadata_service import (
     update_metadata_providers,
 )
 from ...services.service_registry import ServiceRegistry
+from ...services.model_scanner import PAGE_TYPE_MAP
+from ...services.use_cases.bulk_metadata_refresh_use_case import (
+    count_fetch_candidates,
+)
 from ...services.model_lifecycle_service import delete_model_artifacts
 from ...services.settings_manager import get_settings_manager
+from ...services.first_run_manager import get_first_run_manager
 from ...services.websocket_manager import ws_manager
 from ...services.downloader import get_downloader
 from ...services.errors import ResourceNotFoundError
@@ -65,7 +72,7 @@ from .agent_handlers import AgentHandler
 from .download_routing_handlers import DownloadRoutingHandler
 from .model_handlers import ModelCivitaiHandler
 from ...utils.civitai_utils import rewrite_preview_url
-from ...utils.directory_browser import browse_directory
+from ...utils.directory_browser import browse_directory, create_directory
 from ...utils.example_images_paths import (
     find_non_compliant_items_in_example_images_root,
     is_valid_example_images_root,
@@ -123,6 +130,44 @@ def _get_app_version_string() -> str:
         logger.debug("Failed to resolve app version for doctor diagnostics: %s", exc)
 
     return f"{version}-{short_hash}"
+
+
+def _get_comfyui_version_string() -> str | None:
+    """Return the running ComfyUI version when imported inside ComfyUI."""
+    try:
+        import comfyui_version  # pyright: ignore[reportMissingImports]
+
+        version = getattr(comfyui_version, "__version__", "")
+    except Exception:
+        return None
+    return str(version) if version else None
+
+
+def _get_frontend_version_string() -> str | None:
+    """Return the installed comfyui-frontend-package version, if present."""
+    try:
+        from importlib import metadata
+
+        return metadata.version("comfyui-frontend-package")
+    except Exception:
+        return None
+
+
+def _collect_environment_info(app_version: str) -> dict[str, Any]:
+    """Collect the version details shown in Settings -> About.
+
+    ComfyUI packages only exist in plugin mode, so they are skipped entirely in
+    standalone mode; Python and OS details are always available.
+    """
+    standalone = os.environ.get("LORA_MANAGER_STANDALONE", "0") == "1"
+    return {
+        "app_version": app_version,
+        "comfyui_version": None if standalone else _get_comfyui_version_string(),
+        "frontend_version": None if standalone else _get_frontend_version_string(),
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "standalone": standalone,
+    }
 
 
 def _sanitize_sensitive_data(payload: Any) -> Any:
@@ -704,51 +749,95 @@ class HealthCheckHandler:
     def __init__(
         self,
         scanner_getters: Mapping[str, Callable[[], Awaitable[Any]]] | None = None,
+        first_run_manager: Any = None,
     ) -> None:
         self._scanner_getters = scanner_getters or {
             "lora": ServiceRegistry.get_lora_scanner,
             "checkpoint": ServiceRegistry.get_checkpoint_scanner,
             "embedding": ServiceRegistry.get_embedding_scanner,
             "other": ServiceRegistry.get_other_scanner,
+            "workflow": ServiceRegistry.get_workflow_scanner,
             "recipe": ServiceRegistry.get_recipe_scanner,
         }
+        self._first_run_manager = first_run_manager
 
     def _active_scanner_getters(
         self,
     ) -> Mapping[str, Callable[[], Awaitable[Any]]]:
-        """Drop the opt-in other scanner while Other Models is disabled."""
-        getters = self._scanner_getters
-        if "other" not in getters:
-            return getters
-        if get_settings_manager().is_other_models_enabled():
-            return getters
-        return {name: getter for name, getter in getters.items() if name != "other"}
+        """Drop the opt-in scanners while their features are disabled."""
+        settings = get_settings_manager()
+        active = dict(self._scanner_getters)
+        if not settings.is_other_models_enabled():
+            active.pop("other", None)
+        if not settings.is_workflows_enabled():
+            active.pop("workflow", None)
+        return active
 
     async def health_check(self, request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
 
+    # Page path segment -> scanner names that page's initialization view
+    # waits for. The WebSocket progress channel already completes per page
+    # (each scanner broadcast carries its pageType), so the polling fallback
+    # scopes itself the same way instead of waiting for every scanner.
+    _PAGE_SCANNER_NAMES: Mapping[str, tuple[str, ...]] = {
+        "loras": ("lora",),
+        "checkpoints": ("checkpoint",),
+        "embeddings": ("embedding",),
+        "other": ("other",),
+        "workflows": ("workflow",),
+        "recipes": ("recipe",),
+    }
+
     async def get_init_status(self, request: web.Request) -> web.Response:
-        """Report aggregate scanner initialization status.
+        """Report scanner initialization status for the requesting page.
 
         Used by the initialization page's polling fallback when the
-        /ws/init-progress WebSocket is unavailable. Omits pageType so every
-        page accepts the update and only reloads once all scanners are done.
+        /ws/init-progress WebSocket is unavailable. ``?page=<pageType>``
+        scopes the check to that page's scanner(s), mirroring the WebSocket
+        completion semantics; without it every active scanner must be done.
+        Omits pageType so every page accepts the update.
         """
+        if (
+            self._first_run_manager is not None
+            and self._first_run_manager.is_awaiting_first_scan()
+        ):
+            return web.json_response(
+                {
+                    "status": "awaiting_first_scan",
+                    "details": "Waiting for the initial scan to be confirmed.",
+                }
+            )
+
+        page = (request.query.get("page") or "").strip().lower()
+        scanner_names = self._PAGE_SCANNER_NAMES.get(page)
+
         pending: list[str] = []
+        errors: list[str] = []
         for name, getter in self._active_scanner_getters().items():
+            if scanner_names is not None and name not in scanner_names:
+                continue
             try:
                 scanner = await getter()
             except Exception:
                 pending.append(name)
                 continue
-            cache_ready = getattr(scanner, "_cache", None) is not None
             is_initializing = getattr(scanner, "is_initializing", None)
             busy = (
                 is_initializing()
                 if callable(is_initializing)
                 else bool(getattr(scanner, "_is_initializing", False))
             )
-            if busy or not cache_ready:
+            if busy:
+                pending.append(name)
+                continue
+            # A failed initial scan leaves an empty cache behind, so the
+            # cache-ready check alone would report it as "complete".
+            init_error = getattr(scanner, "_init_error", None)
+            if init_error:
+                errors.append(f"{name}: {init_error}")
+                continue
+            if getattr(scanner, "_cache", None) is None:
                 pending.append(name)
 
         if pending:
@@ -759,6 +848,13 @@ class HealthCheckHandler:
                     "details": "Initializing: " + ", ".join(pending),
                 }
             )
+        if errors:
+            return web.json_response(
+                {
+                    "status": "error",
+                    "details": "Initialization failed: " + "; ".join(errors),
+                }
+            )
         return web.json_response(
             {
                 "status": "complete",
@@ -766,6 +862,97 @@ class HealthCheckHandler:
                 "details": "Initialization complete",
             }
         )
+
+    async def get_metadata_fetch_candidates(
+        self, request: web.Request
+    ) -> web.Response:
+        """GET /api/lm/metadata-fetch-candidates.
+
+        Count of cached models eligible for a bulk metadata fetch, per page
+        type. Backs the one-shot post-first-scan fetch prompt, so the numbers
+        must match what the refresh use case would actually process (both
+        share ``count_fetch_candidates``). Read-only: only inspects the
+        in-memory cache and never triggers a scan — a scanner without a cache
+        yet simply contributes zero. Recipes are excluded (no bulk fetch).
+        """
+        settings = get_settings_manager()
+        counts: Dict[str, int] = {}
+        for name, getter in self._active_scanner_getters().items():
+            page_type = PAGE_TYPE_MAP.get(name)
+            if page_type is None:
+                continue
+            try:
+                scanner = await getter()
+            except Exception:
+                counts[page_type] = 0
+                continue
+            cache = getattr(scanner, "_cache", None)
+            raw_data = getattr(cache, "raw_data", None) if cache is not None else None
+            if not raw_data:
+                counts[page_type] = 0
+                continue
+            counts[page_type] = count_fetch_candidates(raw_data, settings=settings)
+        return web.json_response({"success": True, "counts": counts})
+
+
+class FirstRunHandler:
+    """Serve the first-run welcome page and kick off the gated initial scan."""
+
+    def __init__(self, first_run_manager: Any = None) -> None:
+        self._manager = first_run_manager or get_first_run_manager()
+
+    async def get_first_run_info(self, request: web.Request) -> web.Response:
+        """GET /api/lm/first-run-info — roots, sizes and scan estimate."""
+        if not self._manager.is_awaiting_first_scan():
+            return web.json_response({"status": "completed"})
+        info = await self._manager.collect_first_run_info()
+        payload = {"status": "awaiting_first_scan"}
+        payload.update(info)
+        return web.json_response(payload)
+
+    async def start_first_scan(self, request: web.Request) -> web.Response:
+        """POST (or GET, for the browser extension) /api/lm/first-scan/start."""
+        data: Dict[str, Any] = {}
+        if request.method == "POST":
+            try:
+                body = await request.json()
+                if isinstance(body, dict):
+                    data.update(body)
+            except Exception:
+                # Empty or non-JSON body: fall back to query parameters.
+                pass
+        for key in ("sidecar_storage_mode", "sidecar_storage_path", "defer"):
+            if key in request.query:
+                data[key] = request.query[key]
+
+        defer = _parse_bool_param(data.get("defer", False))
+        try:
+            result = await self._manager.start_initial_scan(
+                sidecar_storage_mode=data.get("sidecar_storage_mode"),
+                sidecar_storage_path=data.get("sidecar_storage_path"),
+                defer=defer,
+            )
+        except ValueError as exc:
+            return web.json_response(
+                {"success": False, "error": str(exc)}, status=400
+            )
+        except Exception as exc:  # pragma: no cover - defensive guard
+            logger.error(
+                "Error starting first scan: %s", exc, exc_info=True
+            )
+            return web.json_response(
+                {"success": False, "error": str(exc)}, status=500
+            )
+        return web.json_response({"success": True, **result})
+
+
+def _parse_bool_param(value: Any) -> bool:
+    """Tolerantly parse a boolean from JSON or query-string input."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 class SupportersHandler:
@@ -821,6 +1008,7 @@ class DoctorHandler:
                 ("checkpoint", "Checkpoints", ServiceRegistry.get_checkpoint_scanner),
                 ("embedding", "Embeddings", ServiceRegistry.get_embedding_scanner),
                 ("other", "Other Models", ServiceRegistry.get_other_scanner),
+                ("workflow", "Workflows", ServiceRegistry.get_workflow_scanner),
             )
         )
         self._app_version_getter = app_version_getter
@@ -828,10 +1016,22 @@ class DoctorHandler:
     def _active_scanner_factories(
         self,
     ) -> Sequence[tuple[str, str, Callable[[], Awaitable[Any]]]]:
-        """Drop the opt-in other scanner while Other Models is disabled."""
-        if self._settings.is_other_models_enabled():
-            return self._scanner_factories
-        return tuple(entry for entry in self._scanner_factories if entry[0] != "other")
+        """Drop the opt-in scanners while their features are disabled."""
+        factories = self._scanner_factories
+        if not self._settings.is_other_models_enabled():
+            factories = tuple(entry for entry in factories if entry[0] != "other")
+        if not self._settings.is_workflows_enabled():
+            factories = tuple(entry for entry in factories if entry[0] != "workflow")
+        return factories
+
+    async def get_environment(self, request: web.Request) -> web.Response:
+        """Return read-only environment details for the Settings About panel."""
+        return web.json_response(
+            {
+                "success": True,
+                "environment": _collect_environment_info(self._app_version_getter()),
+            }
+        )
 
     async def get_doctor_diagnostics(self, request: web.Request) -> web.Response:
         try:
@@ -1656,24 +1856,6 @@ class SettingsHandler:
         self._metadata_provider_updater = metadata_provider_updater
         self._downloader_factory = downloader_factory
 
-    async def get_libraries(self, request: web.Request) -> web.Response:
-        """Return the registered libraries and the active selection."""
-
-        try:
-            snapshot = config.get_library_registry_snapshot()
-            libraries = snapshot.get("libraries", {})
-            active_library = snapshot.get("active_library", "")
-            return web.json_response(
-                {
-                    "success": True,
-                    "libraries": libraries,
-                    "active_library": active_library,
-                }
-            )
-        except Exception as exc:  # pragma: no cover - defensive logging
-            logger.error("Error getting library registry: %s", exc, exc_info=True)
-            return web.json_response({"success": False, "error": str(exc)}, status=500)
-
     async def get_settings(self, request: web.Request) -> web.Response:
         try:
             response_data = {}
@@ -1708,6 +1890,24 @@ class SettingsHandler:
                 response_data["other_models_paths_available"] = None
             standalone_mode = os.environ.get("LORA_MANAGER_STANDALONE", "0") == "1"
             response_data["standalone_mode"] = standalone_mode
+            # The workflow library path is LoRA-Manager-only in BOTH modes
+            # (the ComfyUI host has no such folder category), so expose it to
+            # the settings UI regardless of standalone_mode. Prefer the
+            # accessor so the value is normalized consistently.
+            get_workflow_path = getattr(self._settings, "get_workflow_path", None)
+            if get_workflow_path is not None:
+                response_data["workflow_path"] = get_workflow_path()
+            elif "workflow_path" not in response_data:
+                response_data["workflow_path"] = ""
+            # Compatibility for the companion browser extension, which probes a
+            # list field to decide whether a workflow root is configured.
+            # Workflow management stores one folder; expose it as a one-item
+            # list so older extension builds can keep pre-flighting downloads.
+            response_data["workflow_folder_paths"] = (
+                [response_data["workflow_path"]]
+                if response_data["workflow_path"]
+                else []
+            )
             if standalone_mode:
                 # Standalone reads its model roots exclusively from
                 # settings.json, so the Model Paths settings UI needs the
@@ -1765,47 +1965,6 @@ class SettingsHandler:
             return web.json_response({"success": True, "tags": suggestions})
         except Exception as exc:  # pragma: no cover - defensive logging
             logger.error("Error getting priority tags: %s", exc, exc_info=True)
-            return web.json_response({"success": False, "error": str(exc)}, status=500)
-
-    async def activate_library(self, request: web.Request) -> web.Response:
-        """Activate the selected library."""
-
-        try:
-            data = await request.json()
-        except Exception as exc:  # pragma: no cover - defensive logging
-            logger.error(
-                "Error parsing activate library request: %s", exc, exc_info=True
-            )
-            return web.json_response(
-                {"success": False, "error": "Invalid JSON payload"}, status=400
-            )
-
-        library_name = data.get("library") or data.get("library_name")
-        if not isinstance(library_name, str) or not library_name.strip():
-            return web.json_response(
-                {"success": False, "error": "Library name is required"}, status=400
-            )
-
-        try:
-            normalized_name = library_name.strip()
-            self._settings.activate_library(normalized_name)
-            snapshot = config.get_library_registry_snapshot()
-            libraries = snapshot.get("libraries", {})
-            active_library = snapshot.get("active_library", "")
-            return web.json_response(
-                {
-                    "success": True,
-                    "active_library": active_library,
-                    "libraries": libraries,
-                }
-            )
-        except KeyError as exc:
-            logger.debug("Attempted to activate unknown library '%s'", library_name)
-            return web.json_response({"success": False, "error": str(exc)}, status=404)
-        except Exception as exc:  # pragma: no cover - defensive logging
-            logger.error(
-                "Error activating library '%s': %s", library_name, exc, exc_info=True
-            )
             return web.json_response({"success": False, "error": str(exc)}, status=500)
 
     async def update_settings(self, request: web.Request) -> web.Response:
@@ -2274,9 +2433,14 @@ class ServiceRegistryAdapter:
     get_downloaded_version_history_service: Callable[[], Awaitable[Any]]
     get_backup_service: Callable[[], Awaitable[Any]] = _noop_backup_service
     get_other_scanner: Callable[[], Awaitable[Any]] = ServiceRegistry.get_other_scanner
+    get_workflow_scanner: Callable[[], Awaitable[Any]] = ServiceRegistry.get_workflow_scanner
 
 
 class ModelLibraryHandler:
+    #: Model categories whose cached ``civitai.creator.username`` values feed
+    #: the creator suggestions endpoint. Workflows are intentionally excluded.
+    _CREATOR_MODEL_TYPES = ("lora", "checkpoint", "embedding", "other")
+
     def __init__(
         self,
         service_registry: ServiceRegistryAdapter,
@@ -2286,6 +2450,13 @@ class ModelLibraryHandler:
     ) -> None:
         self._service_registry = service_registry
         self._metadata_provider_factory = metadata_provider_factory
+        # Creator suggestions are derived from scanner caches. The snapshot is
+        # keyed by each scanner's monotonic cache_version, so scans, saves,
+        # moves and deletes invalidate it without extra hooks.
+        self._creator_index_cache: list[dict[str, Any]] | None = None
+        self._creator_index_key: tuple[Any, ...] | None = None
+        # Cache of lazily-read sidecar avatars, keyed by lowercased username.
+        self._creator_image_cache: dict[str, Optional[str]] = {}
 
     @staticmethod
     def _normalize_model_type(model_type: str | None) -> str | None:
@@ -2300,6 +2471,8 @@ class ModelLibraryHandler:
             return "embedding"
         if normalized in VALID_OTHER_CIVITAI_TYPES:
             return "other"
+        if normalized in {"workflow", "workflows", "comfyworkflows"}:
+            return "workflow"
         return None
 
     async def _get_scanner_for_type(self, model_type: str | None):
@@ -2317,10 +2490,235 @@ class ModelLibraryHandler:
             if not get_settings_manager().is_other_models_enabled():
                 return None, None
             return normalized_type, await self._service_registry.get_other_scanner()
+        if normalized_type == "workflow":
+            # Same opt-in posture as other models.
+            if not get_settings_manager().is_workflows_enabled():
+                return None, None
+            return normalized_type, await self._service_registry.get_workflow_scanner()
         return None, None
 
     async def _get_download_history_service(self):
         return await self._service_registry.get_downloaded_version_history_service()
+    @staticmethod
+    def _build_creator_index(
+        entries_by_type: Mapping[str, Sequence[Mapping[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """Aggregate creator usernames from cached model entries.
+
+        Duplicate spellings are folded case-insensitively. The canonical
+        spelling is the variant used by the most entries (first seen wins on a
+        tie), matching how the library is displayed elsewhere.
+        """
+        totals: dict[str, int] = {}
+        spellings: dict[str, dict[str, int]] = {}
+        images: dict[str, str] = {}
+        sample_paths: dict[str, str] = {}
+
+        for entries in entries_by_type.values():
+            for item in entries:
+                if not isinstance(item, Mapping) or item.get("exclude"):
+                    continue
+                civitai = item.get("civitai")
+                if not isinstance(civitai, Mapping):
+                    continue
+                creator = civitai.get("creator")
+                if not isinstance(creator, Mapping):
+                    continue
+                username = creator.get("username")
+                if not isinstance(username, str):
+                    continue
+                username = username.strip()
+                if not username:
+                    continue
+                key = username.lower()
+                totals[key] = totals.get(key, 0) + 1
+                variants = spellings.setdefault(key, {})
+                variants[username] = variants.get(username, 0) + 1
+                image = creator.get("image")
+                if isinstance(image, str) and image and key not in images:
+                    images[key] = image
+                file_path = item.get("file_path")
+                if isinstance(file_path, str) and file_path and key not in sample_paths:
+                    sample_paths[key] = file_path
+
+        creators: list[dict[str, Any]] = []
+        for key, count in totals.items():
+            variants = spellings.get(key) or {}
+            canonical = max(variants.items(), key=lambda item: item[1])[0] if variants else key
+            entry: dict[str, Any] = {"username": canonical, "model_count": count}
+            if key in images:
+                entry["image"] = images[key]
+            if key in sample_paths:
+                # Private field: used to lazily read an avatar from a sidecar
+                # when the persisted cache predates image storage.
+                entry["_file_path"] = sample_paths[key]
+            creators.append(entry)
+        return creators
+
+    @staticmethod
+    def _read_creator_image(file_path: str) -> Optional[str]:
+        """Best-effort read of a creator avatar from one model sidecar."""
+
+        try:
+            metadata_path = get_metadata_path(file_path)
+            if not os.path.isfile(metadata_path):
+                return None
+            with open(metadata_path, "r", encoding="utf-8") as handle:
+                metadata = json.load(handle)
+            if not isinstance(metadata, dict):
+                return None
+            civitai = metadata.get("civitai")
+            creator = civitai.get("creator") if isinstance(civitai, dict) else None
+            image = creator.get("image") if isinstance(creator, dict) else None
+            return image.strip() if isinstance(image, str) and image.strip() else None
+        except Exception as exc:  # pragma: no cover - offline sidecar / bad JSON
+            logger.debug("Unable to read creator image from %s: %s", file_path, exc)
+            return None
+
+    def _enrich_creator_images(self, creators: Sequence[dict[str, Any]]) -> None:
+        """Fill missing avatars from a representative sidecar per creator.
+
+        New cache entries carry ``civitai_creator_image``. Libraries persisted
+        before that column existed do not, so the few creators actually returned
+        by a query fall back to reading one sidecar each (memoized in memory).
+        """
+
+        for creator in creators:
+            if creator.get("image"):
+                continue
+            key = str(creator.get("username", "")).lower()
+            if key in self._creator_image_cache:
+                image = self._creator_image_cache[key]
+            else:
+                file_path = creator.get("_file_path")
+                image = self._read_creator_image(file_path) if isinstance(file_path, str) else None
+                self._creator_image_cache[key] = image
+            if image:
+                creator["image"] = image
+
+    @staticmethod
+    def _rank_creators(
+        creators: Sequence[Mapping[str, Any]], query: str
+    ) -> list[dict[str, Any]]:
+        """Filter and rank creators for a query.
+
+        Without a query the list is ordered by model count. With a query the
+        order is exact match, prefix match, substring match, then model count
+        and name; this matches the picker's documented ranking.
+        """
+        normalized_query = query.strip().lower()
+        items = [dict(creator) for creator in creators]
+
+        if not normalized_query:
+            items.sort(
+                key=lambda creator: (
+                    -int(creator.get("model_count", 0)),
+                    str(creator.get("username", "")).lower(),
+                )
+            )
+            return items
+
+        def rank(creator: Mapping[str, Any]) -> tuple[int, int, str]:
+            name = str(creator.get("username", "")).lower()
+            if name == normalized_query:
+                group = 0
+            elif name.startswith(normalized_query):
+                group = 1
+            else:
+                group = 2
+            return (group, -int(creator.get("model_count", 0)), name)
+
+        filtered = [
+            creator
+            for creator in items
+            if normalized_query in str(creator.get("username", "")).lower()
+        ]
+        filtered.sort(key=rank)
+        return filtered
+
+    async def _get_creator_index(self) -> list[dict[str, Any]]:
+        entries_by_type: dict[str, Sequence[Mapping[str, Any]]] = {}
+        version_parts: list[tuple[str, int, int]] = []
+
+        for model_type in self._CREATOR_MODEL_TYPES:
+            _, scanner = await self._get_scanner_for_type(model_type)
+            if scanner is None:
+                continue
+            try:
+                cache = await scanner.get_cached_data()
+            except Exception as exc:  # pragma: no cover - defensive logging
+                logger.debug("Unable to read %s cache for creators: %s", model_type, exc)
+                continue
+            raw_data = getattr(cache, "raw_data", []) or []
+            entries_by_type[model_type] = raw_data
+            version_parts.append(
+                (
+                    model_type,
+                    int(getattr(scanner, "cache_version", 0) or 0),
+                    len(raw_data),
+                )
+            )
+
+        key = tuple(version_parts)
+        if self._creator_index_key == key and self._creator_index_cache is not None:
+            return self._creator_index_cache
+
+        index = self._build_creator_index(entries_by_type)
+        self._creator_index_key = key
+        self._creator_index_cache = index
+        self._creator_image_cache.clear()
+        return index
+
+    async def get_creators(self, request: web.Request) -> web.Response:
+        """Return library creators for the model-detail creator picker.
+
+        Query parameters:
+            query: case-insensitive substring filter (optional)
+            limit: page size, default 8, capped at 50
+
+        The response is ``{"success": true, "creators": [...], "total": N}``
+        where each creator is ``{"username": str, "model_count": int}``.
+        """
+        try:
+            query = request.query.get("query", "")
+            if not isinstance(query, str):
+                query = ""
+            raw_limit = request.query.get("limit", "8")
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                limit = 8
+            limit = max(1, min(limit, 50))
+
+            index = await self._get_creator_index()
+            ranked = self._rank_creators(index, query)
+            page = ranked[:limit]
+            self._enrich_creator_images(page)
+            public_creators = [
+                {
+                    key: value
+                    for key, value in creator.items()
+                    if not key.startswith("_")
+                }
+                for creator in page
+            ]
+            return web.json_response(
+                {
+                    "success": True,
+                    "creators": public_creators,
+                    "total": len(ranked),
+                    # Unfiltered library size, used by the chip's "N in
+                    # library" label while a query is active.
+                    "library_total": len(index),
+                }
+            )
+        except Exception as exc:
+            logger.error("Error retrieving creators: %s", exc, exc_info=True)
+            return web.json_response(
+                {"success": False, "error": str(exc)},
+                status=500,
+            )
+
 
     @staticmethod
     def _with_downloaded_flag(versions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2408,11 +2806,15 @@ class ModelLibraryHandler:
             lora_scanner = await self._service_registry.get_lora_scanner()
             checkpoint_scanner = await self._service_registry.get_checkpoint_scanner()
             embedding_scanner = await self._service_registry.get_embedding_scanner()
-            # Opt-in: probe the other scanner only while Other Models is enabled,
-            # so the disabled behaviour stays byte-identical to the legacy one.
+            # Opt-in: probe the other / workflow scanners only while their
+            # features are enabled, so disabled behaviour stays byte-identical
+            # to the legacy one.
             other_scanner = None
             if get_settings_manager().is_other_models_enabled():
                 other_scanner = await self._service_registry.get_other_scanner()
+            workflow_scanner = None
+            if get_settings_manager().is_workflows_enabled():
+                workflow_scanner = await self._service_registry.get_workflow_scanner()
 
             if model_version_id_str:
                 try:
@@ -2458,6 +2860,15 @@ class ModelLibraryHandler:
                     exists = True
                     model_type = "other"
                     matched_scanner = other_scanner
+                elif (
+                    workflow_scanner
+                    and await workflow_scanner.check_model_version_exists(
+                        model_version_id
+                    )
+                ):
+                    exists = True
+                    model_type = "workflow"
+                    matched_scanner = workflow_scanner
 
                 if exists:
                     return web.json_response(
@@ -2475,7 +2886,13 @@ class ModelLibraryHandler:
                 history_service = await self._get_download_history_service()
                 has_been_downloaded = False
                 history_type = None
-                for candidate_type in ("lora", "checkpoint", "embedding", "other"):
+                for candidate_type in (
+                    "lora",
+                    "checkpoint",
+                    "embedding",
+                    "other",
+                    "workflow",
+                ):
                     if await history_service.has_been_downloaded(
                         candidate_type,
                         model_version_id,
@@ -2498,6 +2915,7 @@ class ModelLibraryHandler:
             checkpoint_versions = []
             embedding_versions = []
             other_versions = []
+            workflow_versions = []
             if not lora_versions and checkpoint_scanner:
                 checkpoint_versions = await checkpoint_scanner.get_model_versions_by_id(
                     model_id
@@ -2513,6 +2931,16 @@ class ModelLibraryHandler:
                 and other_scanner
             ):
                 other_versions = await other_scanner.get_model_versions_by_id(model_id)
+            if (
+                not lora_versions
+                and not checkpoint_versions
+                and not embedding_versions
+                and not other_versions
+                and workflow_scanner
+            ):
+                workflow_versions = await workflow_scanner.get_model_versions_by_id(
+                    model_id
+                )
 
             model_type = None
             versions = []
@@ -2553,9 +2981,24 @@ class ModelLibraryHandler:
                         "downloadedVersionIds": [],
                     }
                 )
+            if workflow_versions:
+                return web.json_response(
+                    {
+                        "success": True,
+                        "modelType": "workflow",
+                        "versions": self._with_downloaded_flag(workflow_versions),
+                        "downloadedVersionIds": [],
+                    }
+                )
 
             history_service = await self._get_download_history_service()
-            for candidate_type in ("lora", "checkpoint", "embedding", "other"):
+            for candidate_type in (
+                "lora",
+                "checkpoint",
+                "embedding",
+                "other",
+                "workflow",
+            ):
                 candidate_downloaded_version_ids = (
                     await history_service.get_downloaded_version_ids(
                         candidate_type,
@@ -2610,11 +3053,15 @@ class ModelLibraryHandler:
             lora_scanner = await self._service_registry.get_lora_scanner()
             checkpoint_scanner = await self._service_registry.get_checkpoint_scanner()
             embedding_scanner = await self._service_registry.get_embedding_scanner()
-            # Opt-in: keep the other probe last so model cards for lora /
-            # checkpoint / embedding ids are unaffected by the extra scanner.
+            # Opt-in: keep the other / workflow probes last so model cards for
+            # lora / checkpoint / embedding ids are unaffected by the extra
+            # scanners.
             other_scanner = None
             if get_settings_manager().is_other_models_enabled():
                 other_scanner = await self._service_registry.get_other_scanner()
+            workflow_scanner = None
+            if get_settings_manager().is_workflows_enabled():
+                workflow_scanner = await self._service_registry.get_workflow_scanner()
 
             results: list[dict[str, Any]] = []
             for model_id in model_ids:
@@ -2657,6 +3104,17 @@ class ModelLibraryHandler:
                             "modelId": model_id,
                             "modelType": "other",
                             "versions": self._with_downloaded_flag(other_versions),
+                            "downloadedVersionIds": [],
+                        })
+                        continue
+
+                if workflow_scanner:
+                    workflow_versions = await workflow_scanner.get_model_versions_by_id(model_id)
+                    if workflow_versions:
+                        results.append({
+                            "modelId": model_id,
+                            "modelType": "workflow",
+                            "versions": self._with_downloaded_flag(workflow_versions),
                             "downloadedVersionIds": [],
                         })
                         continue
@@ -2929,19 +3387,22 @@ class ModelLibraryHandler:
 
             normalized_type, scanner = await self._get_scanner_for_type(model_type)
             if not normalized_type:
-                # The lookup cannot be served as a fully interactive list. Two
+                # The lookup cannot be served as a fully interactive list. Three
                 # cases share this branch: a CivitAI type with no scanner at all
-                # (Wildcards, Workflows, Hypernetwork, Poses, AestheticGradient)
-                # and an Other-model type while the opt-in master switch is off.
-                # Answer 200 with the CivitAI list marked read-only plus a
-                # machine-readable reason, so clients can still show the
-                # versions and explain why the actions are missing. Legacy
-                # clients keep working: they only read `success`/`versions`.
-                reason = (
-                    "other_models_disabled"
-                    if self._normalize_model_type(model_type) == "other"
-                    else "model_type_unsupported"
-                )
+                # (Wildcards, Hypernetwork, Poses, AestheticGradient), an
+                # Other-model type while its opt-in master switch is off, and a
+                # Workflow type while Workflow management is off. Answer 200 with
+                # the CivitAI list marked read-only plus a machine-readable
+                # reason, so clients can still show the versions and explain why
+                # the actions are missing. Legacy clients keep working: they only
+                # read `success`/`versions`.
+                normalized_opt_in_type = self._normalize_model_type(model_type)
+                if normalized_opt_in_type == "other":
+                    reason = "other_models_disabled"
+                elif normalized_opt_in_type == "workflow":
+                    reason = "workflows_disabled"
+                else:
+                    reason = "model_type_unsupported"
                 return web.json_response(
                     {
                         "success": True,
@@ -3738,6 +4199,22 @@ class FileSystemHandler:
             logger.error("Failed to browse directory: %s", exc, exc_info=True)
             return web.json_response({"success": False, "error": str(exc)}, status=500)
 
+    async def create_directory(self, request: web.Request) -> web.Response:
+        """Create a new subfolder from the settings-UI directory picker."""
+        try:
+            data = await request.json()
+            payload, status = create_directory(
+                data.get("path", ""), data.get("name", "")
+            )
+            return web.json_response(payload, status=status)
+        except json.JSONDecodeError:
+            return web.json_response(
+                {"success": False, "error": "Invalid JSON"}, status=400
+            )
+        except Exception as exc:  # pragma: no cover - defensive logging
+            logger.error("Failed to create directory: %s", exc, exc_info=True)
+            return web.json_response({"success": False, "error": str(exc)}, status=500)
+
     async def validate_path(self, request: web.Request) -> web.Response:
         """Validate a filesystem path for the settings UI.
 
@@ -3876,12 +4353,48 @@ class CustomWordsHandler:
 class WildcardsHandler:
     """Handler for wildcard autocomplete search."""
 
-    def __init__(self, *, service=None) -> None:
+    def __init__(
+        self,
+        *,
+        service=None,
+        settings=None,
+        scanner_provider=None,
+        activation_service=None,
+    ) -> None:
         if service is None:
             from ...services.wildcard_service import get_wildcard_service
 
             service = get_wildcard_service()
         self._service = service
+        self._settings = settings
+        self._scanner_provider = scanner_provider
+        self._activation_service = activation_service
+
+    async def _get_empty_state_metadata(self) -> dict[str, Any]:
+        settings = self._settings or get_settings_manager()
+        management_enabled = settings.is_wildcards_enabled()
+        library_configured = bool(settings.get_wildcard_path())
+        metadata = {
+            "management_enabled": management_enabled,
+            "library_configured": library_configured,
+            "library_resource_count": 0,
+            "active_resource_count": 0,
+        }
+        if not management_enabled or not library_configured:
+            return metadata
+
+        scanner_provider = self._scanner_provider or ServiceRegistry.get_wildcard_scanner
+        scanner = await scanner_provider()
+        cache = await scanner.get_cached_data()
+        resources = [resource for resource in cache.raw_data if not resource.get("exclude")]
+        activation_service = self._activation_service
+        if activation_service is None:
+            from ...services.wildcard_activation_service import get_wildcard_activation_service
+
+            activation_service = get_wildcard_activation_service()
+        metadata["library_resource_count"] = len(resources)
+        metadata["active_resource_count"] = activation_service.count_active_resources(resources)
+        return metadata
 
     async def search_wildcards(self, request: web.Request) -> web.Response:
         """Search managed wildcard keys for autocomplete."""
@@ -3891,16 +4404,27 @@ class WildcardsHandler:
             limit = min(int(request.query.get("limit", "20")), 100)
             offset = max(0, int(request.query.get("offset", "0")))
             metadata = self._service.get_metadata(create_dir=True)
-            results = self._service.search_keys(search_term, limit=limit, offset=offset)
+            result_entries = self._service.search_entries(
+                search_term, limit=limit, offset=offset
+            )
+            results = [entry.key for entry in result_entries]
+            entries = [
+                {"key": entry.key, "values_count": entry.values_count}
+                for entry in result_entries
+            ]
+            response_metadata = {
+                "has_wildcards": metadata.has_wildcards,
+                "wildcards_dir": metadata.wildcards_dir,
+                "supported_formats": list(metadata.supported_formats),
+            }
+            if not metadata.has_wildcards:
+                response_metadata.update(await self._get_empty_state_metadata())
             return web.json_response(
                 {
                     "success": True,
                     "words": results,
-                    "meta": {
-                        "has_wildcards": metadata.has_wildcards,
-                        "wildcards_dir": metadata.wildcards_dir,
-                        "supported_formats": list(metadata.supported_formats),
-                    },
+                    "entries": entries,
+                    "meta": response_metadata,
                 }
             )
         except Exception as exc:
@@ -3909,6 +4433,32 @@ class WildcardsHandler:
 
 
 class NodeRegistryHandler:
+    _IMAGE_SEND_MAX_BYTES = 64 * 1024 * 1024
+    _IMAGE_SEND_TIMEOUT_SECONDS = 30.0
+    # Example-image URLs come from the model metadata, and the gallery can show
+    # entries from any host LM imports (CivitAI, Hugging Face, ModelScope, ...).
+    # The client supplies the URL, so only obviously internal destinations are
+    # refused; everything else is downloaded and validated as an image.
+    _IMAGE_SEND_BLOCKED_HOST_SUFFIXES = (
+        "localhost",
+        "localdomain",
+        "local",
+        "internal",
+        "home.arpa",
+    )
+    _IMAGE_FORMAT_EXTENSIONS = {
+        "JPEG": ".jpg",
+        "MPO": ".jpg",
+        "PNG": ".png",
+        "WEBP": ".webp",
+        "GIF": ".gif",
+        "BMP": ".bmp",
+        "TIFF": ".tif",
+    }
+    _IMAGE_WIDGET_EXTENSIONS = frozenset(
+        {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+    )
+
     def __init__(
         self,
         node_registry: NodeRegistry,
@@ -4345,6 +4895,433 @@ class NodeRegistryHandler:
             logger.error("Failed to update node widget (GET): %s", exc, exc_info=True)
             return web.json_response({"success": False, "error": str(exc)}, status=500)
 
+    @staticmethod
+    def _is_within_root(root: str, path: str) -> bool:
+        """Return True when *path* resolves inside *root*."""
+        try:
+            root_normalized = os.path.normcase(os.path.realpath(root))
+            path_normalized = os.path.normcase(os.path.realpath(path))
+            return os.path.commonpath([root_normalized, path_normalized]) == root_normalized
+        except (OSError, ValueError):
+            return False
+
+    @staticmethod
+    def _input_directory() -> str:
+        import folder_paths  # Imported lazily so standalone mode stays importable.
+
+        return os.path.realpath(folder_paths.get_input_directory())
+
+    def _resolve_allowed_local_path(self, path: str) -> str:
+        """Resolve a local image path only when it is inside a trusted root."""
+        candidate = os.path.abspath(os.path.expanduser(path))
+
+        try:
+            input_dir = self._input_directory()
+        except Exception:
+            input_dir = ""
+        if input_dir and self._is_within_root(input_dir, candidate):
+            return os.path.realpath(candidate)
+
+        try:
+            if config.is_preview_path_allowed(candidate):
+                return os.path.realpath(candidate)
+        except Exception:
+            pass
+
+        try:
+            example_root = get_settings_manager().get("example_images_path")
+        except Exception:
+            example_root = ""
+        if (
+            isinstance(example_root, str)
+            and example_root.strip()
+            and self._is_within_root(example_root, candidate)
+        ):
+            return os.path.realpath(candidate)
+
+        raise ValueError("Image path is not inside an allowed folder")
+
+    def _resolve_example_static_path(self, relative_path: str) -> str:
+        """Map ``/example_images_static/<relative>`` to its on-disk file."""
+        try:
+            example_root = get_settings_manager().get("example_images_path")
+        except Exception:
+            example_root = ""
+        if not isinstance(example_root, str) or not example_root.strip():
+            raise ValueError("Example images path is not configured")
+
+        root = os.path.realpath(os.path.expanduser(example_root))
+        candidate = os.path.realpath(
+            os.path.join(root, relative_path.lstrip("/\\"))
+        )
+        if not self._is_within_root(root, candidate):
+            raise ValueError("Invalid example image path")
+        if not os.path.isfile(candidate):
+            raise ValueError("Example image file not found")
+        return candidate
+
+    @staticmethod
+    def _resolve_preview_path(preview_path: str) -> str:
+        """Validate and resolve an ``/api/lm/previews?path=...`` target."""
+        try:
+            allowed = config.is_preview_path_allowed(preview_path)
+        except Exception:
+            allowed = False
+        if not allowed:
+            raise ValueError("Preview image path is not allowed")
+        resolved = os.path.realpath(os.path.expanduser(preview_path))
+        if not os.path.isfile(resolved):
+            raise ValueError("Preview image file not found")
+        return resolved
+
+    def _try_resolve_local_url(self, url: str) -> Optional[str]:
+        """Resolve LoRA Manager's own image URLs without an HTTP round trip."""
+        parsed = urlparse(url)
+        path = unquote(parsed.path or "")
+
+        marker = "/example_images_static/"
+        if marker in path:
+            relative_path = path.split(marker, 1)[1]
+            return self._resolve_example_static_path(relative_path)
+
+        if "/api/lm/previews" in path:
+            preview_paths = parse_qs(parsed.query).get("path") or []
+            if not preview_paths:
+                raise ValueError("Preview URL is missing its path parameter")
+            return self._resolve_preview_path(preview_paths[0])
+
+        return None
+
+    @staticmethod
+    def _read_local_image(path: str) -> bytes:
+        if not os.path.isfile(path):
+            raise ValueError("Image file not found")
+        try:
+            if os.path.getsize(path) > NodeRegistryHandler._IMAGE_SEND_MAX_BYTES:
+                raise ValueError("Image is too large")
+            with open(path, "rb") as handle:
+                return handle.read()
+        except OSError as exc:
+            raise ValueError("Unable to read the image file") from exc
+
+    @classmethod
+    def _is_blocked_remote_host(cls, hostname: str) -> bool:
+        """Return True for local, private, or otherwise non-public hosts.
+
+        This keeps the client-supplied source URL from turning the endpoint
+        into a fetcher for the host's own network. It is not a complete SSRF
+        defense: host names are not resolved here, so a public name that
+        resolves to a private address still passes.
+        """
+        host = (hostname or "").strip().strip("[]").lower().rstrip(".")
+        if not host:
+            return True
+        if any(
+            host == suffix or host.endswith("." + suffix)
+            for suffix in cls._IMAGE_SEND_BLOCKED_HOST_SUFFIXES
+        ):
+            return True
+
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if address.version == 6 and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        return not address.is_global
+
+    async def _download_remote_image(self, url: str) -> bytes:
+        hostname = urlparse(url).hostname or ""
+        if not hostname:
+            raise ValueError("Image URL is missing a host")
+        if self._is_blocked_remote_host(hostname):
+            raise ValueError(
+                "Image URLs on local or private network addresses cannot be "
+                "sent to the workflow"
+            )
+
+        downloader = await get_downloader()
+        try:
+            success, content, _headers = await asyncio.wait_for(
+                downloader.download_to_memory(
+                    url,
+                    use_auth=False,
+                    return_headers=True,
+                ),
+                timeout=self._IMAGE_SEND_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError as exc:
+            raise ValueError("Timed out downloading the image") from exc
+
+        if not success or not isinstance(content, (bytes, bytearray)):
+            raise ValueError(str(content) or "Failed to download the image")
+        data = bytes(content)
+        if len(data) > self._IMAGE_SEND_MAX_BYTES:
+            raise ValueError("Image is too large")
+        return data
+
+    async def _resolve_image_source(
+        self, source: Any
+    ) -> tuple[bytes, str, Optional[str]]:
+        """Return ``(bytes, original_name, trusted_local_path)``."""
+        if isinstance(source, str):
+            source = {"url": source}
+        if not isinstance(source, dict):
+            raise ValueError("Missing image source")
+
+        path = source.get("path")
+        if isinstance(path, str) and path.strip():
+            resolved = await asyncio.to_thread(
+                self._resolve_allowed_local_path, path.strip()
+            )
+            data = await asyncio.to_thread(self._read_local_image, resolved)
+            return data, os.path.basename(resolved), resolved
+
+        url = source.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise ValueError("Missing image source URL or path")
+        url = url.strip()
+
+        local_path = self._try_resolve_local_url(url)
+        if local_path:
+            data = await asyncio.to_thread(self._read_local_image, local_path)
+            return data, os.path.basename(local_path), local_path
+
+        parsed = urlparse(url)
+        if parsed.scheme in ("http", "https"):
+            data = await self._download_remote_image(url)
+            name = os.path.basename(unquote(parsed.path)) or "image"
+            return data, name, None
+
+        raise ValueError("Unsupported image source")
+
+    def _detect_image_extension(self, data: bytes) -> str:
+        """Validate the bytes with Pillow and return the canonical extension."""
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                image_format = (image.format or "").upper()
+                image.verify()
+        except Exception as exc:
+            raise ValueError("The selected file is not a supported image") from exc
+
+        extension = self._IMAGE_FORMAT_EXTENSIONS.get(image_format)
+        if not extension:
+            raise ValueError(f"Unsupported image format: {image_format or 'unknown'}")
+        return extension
+
+    @staticmethod
+    def _sanitize_image_stem(name: str) -> str:
+        stem = os.path.splitext(os.path.basename(name or "image"))[0]
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+        return stem[:60] or "image"
+
+    def _save_image_to_input(
+        self,
+        data: bytes,
+        source_name: str,
+        extension: str,
+        source_path: Optional[str] = None,
+    ) -> str:
+        """Persist an image into ComfyUI's input folder and return its widget value."""
+        input_dir = self._input_directory()
+        os.makedirs(input_dir, exist_ok=True)
+
+        # A file already in the input root is directly usable, and keeping its
+        # original name avoids surprising duplicates.
+        if source_path:
+            try:
+                if os.path.dirname(os.path.realpath(source_path)) == os.path.realpath(
+                    input_dir
+                ):
+                    source_extension = os.path.splitext(source_path)[1].lower()
+                    if source_extension in self._IMAGE_WIDGET_EXTENSIONS:
+                        return os.path.basename(source_path)
+            except OSError:
+                pass
+
+        digest = hashlib.sha256(data).hexdigest()[:32]
+        stem = self._sanitize_image_stem(source_name)
+        base = f"lm_{digest}_{stem}"
+        filename = f"{base}{extension}"
+        destination = os.path.join(input_dir, filename)
+        counter = 1
+        while os.path.exists(destination):
+            if os.path.isfile(destination) and os.path.getsize(destination) == len(data):
+                return filename
+            filename = f"{base}_{counter}{extension}"
+            destination = os.path.join(input_dir, filename)
+            counter += 1
+
+        fd, temp_path = tempfile.mkstemp(
+            prefix=".lm-image-", suffix=".tmp", dir=input_dir
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            os.replace(temp_path, destination)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_path)
+            raise
+
+        return filename
+
+    @staticmethod
+    def _normalize_image_targets(
+        node_ids: Any,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        targets: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        if not isinstance(node_ids, list):
+            return targets, errors
+
+        for entry in node_ids:
+            node_identifier = entry
+            graph_identifier = None
+            if isinstance(entry, dict):
+                node_identifier = entry.get("node_id")
+                graph_identifier = entry.get("graph_id")
+
+            if node_identifier is None:
+                errors.append(
+                    {
+                        "node_id": node_identifier,
+                        "graph_id": graph_identifier,
+                        "success": False,
+                        "error": "Missing node_id parameter",
+                    }
+                )
+                continue
+
+            try:
+                parsed_node_id = int(node_identifier)
+            except (TypeError, ValueError):
+                parsed_node_id = node_identifier
+
+            target: dict[str, Any] = {"id": parsed_node_id}
+            if graph_identifier is not None:
+                target["graph_id"] = str(graph_identifier)
+            targets.append(target)
+
+        return targets, errors
+
+    async def send_image_to_workflow(self, request: web.Request) -> web.Response:
+        """Materialize an image and set it on one or more ComfyUI image nodes."""
+        if self._standalone_mode:
+            return web.json_response(
+                {
+                    "success": False,
+                    "error": "Standalone Mode Active",
+                    "message": "Cannot interact with ComfyUI in standalone mode.",
+                },
+                status=503,
+            )
+
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response(
+                {"success": False, "error": "Invalid JSON body"}, status=400
+            )
+
+        if not isinstance(data, dict):
+            return web.json_response(
+                {"success": False, "error": "Request body must be an object"},
+                status=400,
+            )
+
+        node_ids = data.get("node_ids")
+        if not isinstance(node_ids, list) or not node_ids:
+            return web.json_response(
+                {"success": False, "error": "node_ids must be a non-empty list"},
+                status=400,
+            )
+
+        targets, target_errors = self._normalize_image_targets(node_ids)
+        if not targets:
+            return web.json_response(
+                {
+                    "success": False,
+                    "error": "No valid target nodes",
+                    "results": target_errors,
+                },
+                status=400,
+            )
+
+        try:
+            image_bytes, source_name, source_path = await self._resolve_image_source(
+                data.get("source")
+            )
+            extension = await asyncio.to_thread(
+                self._detect_image_extension, image_bytes
+            )
+            value = await asyncio.to_thread(
+                self._save_image_to_input,
+                image_bytes,
+                source_name,
+                extension,
+                source_path,
+            )
+
+            results = list(target_errors)
+            for target in targets:
+                payload: dict[str, Any] = {
+                    "id": target["id"],
+                    "action": "set_image",
+                    "value": value,
+                }
+                if "graph_id" in target:
+                    payload["graph_id"] = target["graph_id"]
+
+                try:
+                    self._prompt_server.instance.send_sync(
+                        "lm_widget_update", payload
+                    )
+                    results.append(
+                        {
+                            "node_id": target["id"],
+                            "graph_id": target.get("graph_id"),
+                            "success": True,
+                        }
+                    )
+                except Exception as exc:  # pragma: no cover - defensive logging
+                    logger.error(
+                        "Error sending image to node %s (graph %s): %s",
+                        target["id"],
+                        target.get("graph_id"),
+                        exc,
+                    )
+                    results.append(
+                        {
+                            "node_id": target["id"],
+                            "graph_id": target.get("graph_id"),
+                            "success": False,
+                            "error": str(exc),
+                        }
+                    )
+
+            return web.json_response(
+                {
+                    "success": True,
+                    "value": value,
+                    "name": source_name,
+                    "results": results,
+                }
+            )
+        except ValueError as exc:
+            return web.json_response(
+                {"success": False, "error": str(exc)}, status=400
+            )
+        except Exception as exc:  # pragma: no cover - defensive logging
+            logger.error(
+                "Failed to send image to workflow: %s", exc, exc_info=True
+            )
+            return web.json_response(
+                {"success": False, "error": str(exc)}, status=500
+            )
+
 
 class SidecarMigrationHandler:
     """Migrate sidecar metadata and previews between storage layouts."""
@@ -4431,6 +5408,7 @@ class MiscHandlerSet:
         agent_handler: Any = None,
         download_routing: Any = None,
         sidecar_migration: Any = None,
+        first_run: Any = None,
     ) -> None:
         self.health = health
         self.settings = settings
@@ -4453,6 +5431,7 @@ class MiscHandlerSet:
         self.agent_handler = agent_handler
         self.download_routing = download_routing
         self.sidecar_migration = sidecar_migration
+        self.first_run = first_run
 
     def to_route_mapping(
         self,
@@ -4460,15 +5439,15 @@ class MiscHandlerSet:
         return {
             "health_check": self.health.health_check,
             "get_init_status": self.health.get_init_status,
+            "get_metadata_fetch_candidates": self.health.get_metadata_fetch_candidates,
             "get_settings": self.settings.get_settings,
             "update_settings": self.settings.update_settings,
             "get_doctor_diagnostics": self.doctor.get_doctor_diagnostics,
+            "get_environment": self.doctor.get_environment,
             "repair_doctor_cache": self.doctor.repair_doctor_cache,
             "resolve_doctor_filename_conflicts": self.doctor.resolve_filename_conflicts,
             "export_doctor_bundle": self.doctor.export_doctor_bundle,
             "get_priority_tags": self.settings.get_priority_tags,
-            "get_settings_libraries": self.settings.get_libraries,
-            "activate_library": self.settings.activate_library,
             "get_llm_models": self.settings.get_llm_models,
             "get_provider_models": self.settings.get_provider_models,
             "update_usage_stats": self.usage_stats.update_usage_stats,
@@ -4480,6 +5459,7 @@ class MiscHandlerSet:
             "register_nodes": self.node_registry.register_nodes,
             "update_node_widget": self.node_registry.update_node_widget,
             "get_update_node_widget": self.node_registry.get_update_node_widget,
+            "send_image_to_workflow": self.node_registry.send_image_to_workflow,
             "get_registry": self.node_registry.get_registry,
             "check_model_exists": self.model_library.check_model_exists,
             "check_models_exist": self.model_library.check_models_exist,
@@ -4487,6 +5467,7 @@ class MiscHandlerSet:
             "set_model_version_download_status": self.model_library.set_model_version_download_status,
             "delete_model_version": self.model_library.delete_model_version,
             "get_civitai_user_models": self.model_library.get_civitai_user_models,
+            "get_creators": self.model_library.get_creators,
             "download_metadata_archive": self.metadata_archive.download_metadata_archive,
             "remove_metadata_archive": self.metadata_archive.remove_metadata_archive,
             "get_metadata_archive_status": self.metadata_archive.get_metadata_archive_status,
@@ -4501,6 +5482,7 @@ class MiscHandlerSet:
             "open_sidecar_location": self.filesystem.open_sidecar_location,
             "open_model_sidecar_location": self.filesystem.open_model_sidecar_location,
             "browse_directory": self.filesystem.browse_directory,
+            "create_directory": self.filesystem.create_directory,
             "validate_path": self.filesystem.validate_path,
             "search_custom_words": self.custom_words.search_custom_words,
             "search_wildcards": self.wildcards.search_wildcards,
@@ -4523,6 +5505,9 @@ class MiscHandlerSet:
             "get_download_routing": self.download_routing.get_download_routing,
             # Sidecar migration handler
             "migrate_sidecars": self.sidecar_migration.migrate_sidecars,
+            # First-run welcome page handlers
+            "get_first_run_info": self.first_run.get_first_run_info,
+            "start_first_scan": self.first_run.start_first_scan,
             # Base model handlers
             "get_base_models": self.base_model.get_base_models,
             "refresh_base_models": self.base_model.refresh_base_models,

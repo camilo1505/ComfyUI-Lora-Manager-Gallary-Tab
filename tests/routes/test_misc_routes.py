@@ -2,6 +2,7 @@ import io
 import json
 import logging
 import os
+import platform
 import subprocess
 import zipfile
 from types import SimpleNamespace
@@ -79,6 +80,9 @@ class DummySettings:
 
     def is_other_models_enabled(self):
         return bool(self.data.get("enable_other_models", False))
+
+    def is_workflows_enabled(self):
+        return bool(self.data.get("enable_workflows", False))
 
     def get_enabled_other_sub_types(self):
         return list(self.data.get("enabled_other_sub_types") or [])
@@ -324,6 +328,58 @@ async def test_doctor_handler_sidecar_check_skipped_alongside(
 
     assert item["status"] == "ok"
     assert "alongside" in item["summary"]
+
+
+@pytest.mark.asyncio
+async def test_doctor_handler_reports_environment_in_standalone_mode(monkeypatch):
+    monkeypatch.setenv("LORA_MANAGER_STANDALONE", "1")
+    handler = DoctorHandler(
+        settings_service=DummySettings(),
+        scanner_factories=(),
+        app_version_getter=lambda: "1.2.8-test",
+    )
+
+    response = await handler.get_environment(FakeRequest(method="GET"))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+
+    assert payload["success"] is True
+    environment = payload["environment"]
+    assert environment["app_version"] == "1.2.8-test"
+    assert environment["standalone"] is True
+    assert environment["comfyui_version"] is None
+    assert environment["frontend_version"] is None
+    assert environment["python_version"] == platform.python_version()
+    assert environment["platform"] == platform.platform()
+
+
+@pytest.mark.asyncio
+async def test_doctor_handler_reports_comfyui_versions_in_plugin_mode(monkeypatch):
+    monkeypatch.delenv("LORA_MANAGER_STANDALONE", raising=False)
+    monkeypatch.setattr(misc_handlers, "_get_comfyui_version_string", lambda: "0.37.0")
+    monkeypatch.setattr(misc_handlers, "_get_frontend_version_string", lambda: "1.53.6")
+    handler = DoctorHandler(
+        settings_service=DummySettings(),
+        scanner_factories=(),
+        app_version_getter=lambda: "1.2.8-test",
+    )
+
+    response = await handler.get_environment(FakeRequest(method="GET"))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+
+    environment = payload["environment"]
+    assert environment["standalone"] is False
+    assert environment["comfyui_version"] == "0.37.0"
+    assert environment["frontend_version"] == "1.53.6"
+    assert environment["python_version"] == platform.python_version()
+
+
+def test_environment_route_is_registered():
+    assert any(
+        definition.path == "/api/lm/environment"
+        and definition.method == "GET"
+        and definition.handler_name == "get_environment"
+        for definition in MISC_ROUTE_DEFINITIONS
+    )
 
 
 @pytest.mark.asyncio
@@ -2353,6 +2409,12 @@ def _set_other_models_enabled(enabled: bool) -> None:
     get_settings_manager().set("enable_other_models", enabled)
 
 
+def _set_workflows_enabled(enabled: bool) -> None:
+    from py.services.settings_manager import get_settings_manager
+
+    get_settings_manager().set("enable_workflows", enabled)
+
+
 @pytest.mark.asyncio
 async def test_check_model_exists_with_other_models_enabled():
     """An other-type version resolves through the other scanner when opted in."""
@@ -2499,6 +2561,192 @@ async def test_check_models_exist_ignores_other_scanner_when_disabled():
         }
     ]
     assert other_scanner.version_calls == []
+
+
+@pytest.mark.asyncio
+async def test_check_model_exists_with_workflows_enabled():
+    """A workflow version resolves through the workflow scanner when opted in."""
+    _set_workflows_enabled(True)
+    _set_other_models_enabled(False)
+    workflow_scanner = OtherRecordingScanner(version_ids={500})
+
+    async def workflow_factory():
+        return workflow_scanner
+
+    handler = ModelLibraryHandler(
+        ServiceRegistryAdapter(
+            get_lora_scanner=fake_scanner_factory,
+            get_checkpoint_scanner=fake_scanner_factory,
+            get_embedding_scanner=fake_scanner_factory,
+            get_workflow_scanner=workflow_factory,
+            get_downloaded_version_history_service=fake_download_history_service_factory,
+        ),
+        metadata_provider_factory=fake_metadata_provider_factory,
+    )
+
+    response = await handler.check_model_exists(
+        FakeRequest(query={"modelId": "5", "modelVersionId": "500"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert payload == {
+        "success": True,
+        "exists": True,
+        "modelType": "workflow",
+        "hasBeenDownloaded": False,
+        "downloadedFiles": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_check_model_exists_skips_workflow_scanner_when_disabled():
+    """Opt-out stays byte-identical: no workflow probe, modelType stays null."""
+    _set_workflows_enabled(False)
+    workflow_scanner = OtherRecordingScanner(
+        versions_by_model_id={5: [{"versionId": 500}]},
+        version_ids={500},
+    )
+
+    async def workflow_factory():
+        return workflow_scanner
+
+    handler = ModelLibraryHandler(
+        ServiceRegistryAdapter(
+            get_lora_scanner=fake_scanner_factory,
+            get_checkpoint_scanner=fake_scanner_factory,
+            get_embedding_scanner=fake_scanner_factory,
+            get_workflow_scanner=workflow_factory,
+            get_downloaded_version_history_service=fake_download_history_service_factory,
+        ),
+        metadata_provider_factory=fake_metadata_provider_factory,
+    )
+
+    response = await handler.check_model_exists(
+        FakeRequest(query={"modelId": "5", "modelVersionId": "500"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert payload == {
+        "success": True,
+        "exists": False,
+        "modelType": None,
+        "hasBeenDownloaded": False,
+        "downloadedFiles": [],
+    }
+    assert workflow_scanner.version_calls == []
+
+
+@pytest.mark.asyncio
+async def test_check_model_exists_workflow_history_fallback():
+    """A deleted workflow file still reports its versioned download history."""
+    _set_workflows_enabled(True)
+    _set_other_models_enabled(False)
+    history_service = FakeDownloadHistoryService(
+        downloaded_by_type={"workflow": {600}}
+    )
+
+    async def history_factory():
+        return history_service
+
+    handler = ModelLibraryHandler(
+        ServiceRegistryAdapter(
+            get_lora_scanner=fake_scanner_factory,
+            get_checkpoint_scanner=fake_scanner_factory,
+            get_embedding_scanner=fake_scanner_factory,
+            get_workflow_scanner=fake_scanner_factory,
+            get_downloaded_version_history_service=history_factory,
+        ),
+        metadata_provider_factory=fake_metadata_provider_factory,
+    )
+
+    response = await handler.check_model_exists(
+        FakeRequest(query={"modelId": "5", "modelVersionId": "600"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert payload["exists"] is False
+    assert payload["modelType"] == "workflow"
+    assert payload["hasBeenDownloaded"] is True
+
+
+@pytest.mark.asyncio
+async def test_check_models_exist_resolves_workflow_ids():
+    """Mixed lora + workflow ids resolve independently in the batch endpoint."""
+    _set_workflows_enabled(True)
+    _set_other_models_enabled(False)
+    lora_scanner = OtherRecordingScanner(
+        versions_by_model_id={5: [{"versionId": 11, "name": "v1"}]}
+    )
+    workflow_scanner = OtherRecordingScanner(
+        versions_by_model_id={7: [{"versionId": 700, "name": "flow-v1"}]}
+    )
+
+    async def lora_factory():
+        return lora_scanner
+
+    async def workflow_factory():
+        return workflow_scanner
+
+    handler = ModelLibraryHandler(
+        ServiceRegistryAdapter(
+            get_lora_scanner=lora_factory,
+            get_checkpoint_scanner=fake_scanner_factory,
+            get_embedding_scanner=fake_scanner_factory,
+            get_workflow_scanner=workflow_factory,
+            get_downloaded_version_history_service=fake_download_history_service_factory,
+        ),
+        metadata_provider_factory=fake_metadata_provider_factory,
+    )
+
+    response = await handler.check_models_exist(
+        FakeRequest(query={"modelIds": "5,7"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert payload["success"] is True
+    results = {item["modelId"]: item for item in payload["results"]}
+    assert results[5]["modelType"] == "lora"
+    assert results[7]["modelType"] == "workflow"
+    assert results[7]["versions"] == [
+        {"versionId": 700, "name": "flow-v1", "hasBeenDownloaded": True}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_check_models_exist_ignores_workflow_scanner_when_disabled():
+    _set_workflows_enabled(False)
+    workflow_scanner = OtherRecordingScanner(
+        versions_by_model_id={7: [{"versionId": 700}]}
+    )
+
+    async def workflow_factory():
+        return workflow_scanner
+
+    handler = ModelLibraryHandler(
+        ServiceRegistryAdapter(
+            get_lora_scanner=fake_scanner_factory,
+            get_checkpoint_scanner=fake_scanner_factory,
+            get_embedding_scanner=fake_scanner_factory,
+            get_workflow_scanner=workflow_factory,
+            get_downloaded_version_history_service=fake_download_history_service_factory,
+        ),
+        metadata_provider_factory=fake_metadata_provider_factory,
+    )
+
+    response = await handler.check_models_exist(
+        FakeRequest(query={"modelIds": "7"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert payload["results"] == [
+        {
+            "modelId": 7,
+            "modelType": None,
+            "versions": [],
+            "downloadedVersionIds": [],
+        }
+    ]
+    assert workflow_scanner.version_calls == []
 
 
 @pytest.mark.asyncio
@@ -2927,6 +3175,119 @@ async def test_get_init_status_reports_pending_scanners():
     assert "lora" not in payload["details"]
 
 
+async def test_get_init_status_scopes_to_requesting_page():
+    """?page= mirrors the WebSocket per-pageType completion semantics."""
+
+    async def ready_scanner():
+        return SimpleNamespace(_cache=object(), is_initializing=lambda: False)
+
+    async def initializing_scanner():
+        return SimpleNamespace(_cache=object(), is_initializing=lambda: True)
+
+    handler = HealthCheckHandler(
+        scanner_getters={
+            "lora": ready_scanner,
+            "checkpoint": initializing_scanner,
+        }
+    )
+
+    # The loras page only waits for the lora scanner, even while the
+    # checkpoint scan is still running.
+    response = await handler.get_init_status(FakeRequest(method="GET", query={"page": "loras"}))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+    assert payload["status"] == "complete"
+
+    # The checkpoints page keeps waiting for its own scanner.
+    response = await handler.get_init_status(FakeRequest(method="GET", query={"page": "checkpoints"}))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+    assert payload["status"] == "initializing"
+    assert "checkpoint" in payload["details"]
+
+    # No page parameter: aggregate behaviour (every scanner must be done).
+    response = await handler.get_init_status(FakeRequest(method="GET"))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+    assert payload["status"] == "initializing"
+
+
+async def test_get_init_status_reports_scanner_errors():
+    """A failed initial scan must not masquerade as 'complete'."""
+
+    async def failed_scanner():
+        return SimpleNamespace(
+            _cache=object(),
+            is_initializing=lambda: False,
+            _init_error="disk unreadable",
+        )
+
+    async def ready_scanner():
+        return SimpleNamespace(_cache=object(), is_initializing=lambda: False)
+
+    handler = HealthCheckHandler(
+        scanner_getters={
+            "lora": failed_scanner,
+            "checkpoint": ready_scanner,
+        }
+    )
+
+    response = await handler.get_init_status(FakeRequest(method="GET"))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+    assert payload["status"] == "error"
+    assert "disk unreadable" in payload["details"]
+
+    # Scoped to a healthy page, the failure of another scanner is irrelevant.
+    response = await handler.get_init_status(FakeRequest(method="GET", query={"page": "checkpoints"}))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+    assert payload["status"] == "complete"
+
+    # A busy scanner takes precedence over a stale error record.
+    async def busy_scanner():
+        return SimpleNamespace(
+            _cache=object(),
+            is_initializing=lambda: True,
+            _init_error="stale",
+        )
+
+    handler = HealthCheckHandler(scanner_getters={"lora": busy_scanner})
+    response = await handler.get_init_status(FakeRequest(method="GET"))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+    assert payload["status"] == "initializing"
+
+
+async def test_get_metadata_fetch_candidates_counts_eligible_models():
+    async def lora_scanner():
+        return SimpleNamespace(
+            _cache=SimpleNamespace(
+                raw_data=[
+                    {"folder": ""},  # candidate: no metadata yet
+                    {"folder": "", "civitai": {"id": 1}},  # already fetched
+                    {"folder": "", "skip_metadata_refresh": True},  # opted out
+                ]
+            ),
+        )
+
+    async def no_cache_scanner():
+        return SimpleNamespace(_cache=None)
+
+    async def recipe_scanner():
+        return SimpleNamespace(_cache=SimpleNamespace(raw_data=[{"folder": ""}]))
+
+    handler = HealthCheckHandler(
+        scanner_getters={
+            "lora": lora_scanner,
+            "checkpoint": no_cache_scanner,
+            "recipe": recipe_scanner,
+        }
+    )
+
+    response = await handler.get_metadata_fetch_candidates(FakeRequest(method="GET"))  # pyright: ignore[reportArgumentType]
+    payload = _json_payload(response)
+
+    assert payload["success"] is True
+    assert payload["counts"] == {"loras": 1, "checkpoints": 0}
+    # Recipes have no bulk metadata fetch, so they are never reported.
+    assert "recipes" not in payload["counts"]
+
+
 class StaticMetadataProvider:
     """Metadata provider returning one fixed CivitAI model payload."""
 
@@ -2943,12 +3304,15 @@ class StaticMetadataProvider:
         return None
 
 
-def _versions_status_handler(payload, *, other_scanner=None):
+def _versions_status_handler(payload, *, other_scanner=None, workflow_scanner=None):
     async def metadata_factory():
         return StaticMetadataProvider(payload)
 
     async def other_factory():
         return other_scanner
+
+    async def workflow_factory():
+        return workflow_scanner
 
     return ModelLibraryHandler(
         ServiceRegistryAdapter(
@@ -2956,6 +3320,7 @@ def _versions_status_handler(payload, *, other_scanner=None):
             get_checkpoint_scanner=fake_scanner_factory,
             get_embedding_scanner=fake_scanner_factory,
             get_other_scanner=other_factory,
+            get_workflow_scanner=workflow_factory,
             get_downloaded_version_history_service=fake_download_history_service_factory,
         ),
         metadata_provider_factory=metadata_factory,
@@ -3026,6 +3391,66 @@ async def test_get_model_versions_status_other_disabled_is_read_only():
     assert payload["supported"] is False
     assert payload["reason"] == "other_models_disabled"
     assert payload["modelType"] == "vae"
+
+
+@pytest.mark.asyncio
+async def test_get_model_versions_status_workflows_disabled_is_read_only():
+    """A disabled Workflow management switch gets its own machine reason."""
+    _set_workflows_enabled(False)
+    handler = _versions_status_handler(
+        {
+            "name": "Some Workflow",
+            "type": "Workflows",
+            "modelVersions": [{"id": 3432776, "name": "v10.4", "images": []}],
+        }
+    )
+
+    response = await handler.get_model_versions_status(
+        FakeRequest(query={"modelId": "2221604"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert response.status == 200
+    assert payload["success"] is True
+    assert payload["supported"] is False
+    assert payload["reason"] == "workflows_disabled"
+    assert payload["modelType"] == "workflows"
+
+
+@pytest.mark.asyncio
+async def test_get_model_versions_status_workflows_enabled_is_interactive():
+    """Enabled Workflow management enriches the list from the workflow scanner."""
+    _set_workflows_enabled(True)
+    workflow_scanner = OtherRecordingScanner(
+        versions_by_model_id={2221604: [{"versionId": 3432776}]}
+    )
+    handler = _versions_status_handler(
+        {
+            "name": "Some Workflow",
+            "type": "Workflows",
+            "modelVersions": [{"id": 3432776, "name": "v10.4", "images": []}],
+        },
+        workflow_scanner=workflow_scanner,
+    )
+
+    response = await handler.get_model_versions_status(
+        FakeRequest(query={"modelId": "2221604"})  # pyright: ignore[reportArgumentType]
+    )
+    payload = _json_payload(response)
+
+    assert response.status == 200
+    assert payload["success"] is True
+    assert payload["supported"] is True
+    assert "reason" not in payload
+    assert payload["versions"] == [
+        {
+            "id": 3432776,
+            "name": "v10.4",
+            "thumbnailUrl": None,
+            "inLibrary": True,
+            "hasBeenDownloaded": False,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -3242,6 +3667,7 @@ def _stub_misc_handler_set(**overrides) -> MiscHandlerSet:
         "agent_handler",
         "download_routing",
         "sidecar_migration",
+        "first_run",
     )
     handlers = {name: _AnyHandler() for name in names}
     handlers.update(overrides)

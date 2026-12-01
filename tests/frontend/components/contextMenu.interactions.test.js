@@ -106,15 +106,14 @@ vi.mock('../../../static/js/api/modelApiFactory.js', () => ({
   resetAndReload: resetAndReloadMock,
 }));
 
-vi.mock('../../../static/js/api/apiConfig.js', () => ({
-  getCompleteApiConfig: getCompleteApiConfigMock,
-  getCurrentModelType: getCurrentModelTypeMock,
-  MODEL_TYPES: {
-    LORA: 'loras',
-    CHECKPOINT: 'checkpoints',
-    EMBEDDING: 'embeddings',
-  },
-}));
+vi.mock('../../../static/js/api/apiConfig.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getCompleteApiConfig: getCompleteApiConfigMock,
+    getCurrentModelType: getCurrentModelTypeMock,
+  };
+});
 
 vi.mock('../../../static/js/state/index.js', () => ({
   state: stateStub,
@@ -175,6 +174,7 @@ describe('Interaction-level regression coverage', () => {
     updateRecipeMetadataMock.mockResolvedValue({ success: true });
     fetchRecipeDetailsMock.mockResolvedValue(null);
     resetAndReloadMock.mockResolvedValue(undefined);
+    stateStub.virtualScroller.updateSingleItem.mockReset();
     getCompleteApiConfigMock.mockReturnValue({
       config: { displayName: 'LoRA' },
       endpoints: {
@@ -2064,7 +2064,12 @@ describe('Interaction-level regression coverage', () => {
   it('processes global context menu actions for downloads and cleanup', async () => {
     document.body.innerHTML = `
       <div id="globalContextMenu" class="context-menu">
-        <div class="context-menu-item" data-action="download-example-images"></div>
+        <div class="context-menu-item has-submenu" data-has-submenu="download-example-images">
+          <div class="context-submenu">
+            <div class="context-menu-item" data-action="download-missing-example-images"></div>
+            <div class="context-menu-item" data-action="download-example-images"></div>
+          </div>
+        </div>
         <div class="context-menu-item" data-action="check-model-updates"></div>
         <div class="context-menu-item" data-action="fetch-missing-licenses"></div>
         <div class="context-menu-item" data-action="cleanup-example-images-folders"></div>
@@ -2200,6 +2205,88 @@ describe('Interaction-level regression coverage', () => {
     const excludedItem = document.querySelector('[data-action="manage-excluded-models"]');
     excludedItem.dispatchEvent(new Event('click', { bubbles: true }));
     expect(window.pageControls.enterExcludedView).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the model-only entries on the workflows page', async () => {
+    document.body.innerHTML = `
+      <div id="globalContextMenu" class="context-menu">
+        <div class="context-menu-item" data-action="manage-excluded-models"></div>
+        <div class="context-menu-item has-submenu" data-has-submenu="download-example-images">
+          <div class="context-submenu">
+            <div class="context-menu-item" data-action="download-missing-example-images"></div>
+            <div class="context-menu-item" data-action="download-example-images"></div>
+          </div>
+        </div>
+        <div class="context-menu-item" data-action="cleanup-example-images-folders"></div>
+        <div class="context-menu-item" data-action="check-model-updates"></div>
+      </div>
+    `;
+
+    const { GlobalContextMenu } = await import('../../../static/js/components/ContextMenu/GlobalContextMenu.js');
+    const menu = new GlobalContextMenu();
+    const byAction = (action) => document.querySelector(`[data-action="${action}"]`);
+    const downloadExamplesTrigger = document.querySelector('[data-has-submenu="download-example-images"]');
+    const modelOnly = ['manage-excluded-models', 'cleanup-example-images-folders'];
+
+    stateStub.currentPageType = 'workflows';
+    menu.showMenu(100, 200);
+    for (const action of modelOnly) {
+      expect(byAction(action).classList.contains('hidden')).toBe(true);
+    }
+    // The download entries live in a submenu, so the trigger is what hides.
+    expect(downloadExamplesTrigger.classList.contains('hidden')).toBe(true);
+    // Workflow metadata is tracked from CivitAI, so the update check stays.
+    expect(byAction('check-model-updates').classList.contains('hidden')).toBe(false);
+
+    stateStub.currentPageType = 'loras';
+    menu.showMenu(100, 200);
+    for (const action of modelOnly) {
+      expect(byAction(action).classList.contains('hidden')).toBe(false);
+    }
+    expect(downloadExamplesTrigger.classList.contains('hidden')).toBe(false);
+
+    delete stateStub.currentPageType;
+  });
+
+  it('routes global example image actions to missing-only and re-process paths', async () => {
+    document.body.innerHTML = `
+      <div id="globalContextMenu" class="context-menu">
+        <div class="context-menu-item has-submenu" data-has-submenu="download-example-images">
+          <div class="context-submenu">
+            <div class="context-menu-item" data-action="download-missing-example-images"></div>
+            <div class="context-menu-item" data-action="download-example-images"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const { GlobalContextMenu } = await import('../../../static/js/components/ContextMenu/GlobalContextMenu.js');
+    const menu = new GlobalContextMenu();
+
+    stateStub.global.settings.example_images_path = '/tmp/examples';
+    stateStub.global.settings.optimize_example_images = false;
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+
+    menu.showMenu(100, 200);
+    document.querySelector('[data-action="download-missing-example-images"]')
+      .dispatchEvent(new Event('click', { bubbles: true }));
+
+    expect(global.fetch).toHaveBeenCalledWith('/api/lm/download-example-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: false, optimize: false, model_types: ['lora', 'checkpoint', 'embedding'] })
+    });
+
+    menu.showMenu(100, 200);
+    document.querySelector('[data-action="download-example-images"]')
+      .dispatchEvent(new Event('click', { bubbles: true }));
+
+    expect(global.fetch).toHaveBeenLastCalledWith('/api/lm/download-example-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: true, optimize: false, model_types: ['lora', 'checkpoint', 'embedding'] })
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
   it('routes single-model example downloads to missing-only and force paths', async () => {
@@ -2697,6 +2784,216 @@ describe('Interaction-level regression coverage', () => {
       }),
     });
     expect(showToastMock).toHaveBeenCalledWith('toast.contextMenu.relinkSuccess', {}, 'success');
+  });
+
+  it('patches the re-linked card in place instead of reloading the grid', async () => {
+    document.body.innerHTML = `
+      <div id="loraContextMenu" class="context-menu"></div>
+      <div id="relinkCivitaiModal" class="modal">
+        <input type="text" id="civitaiModelUrl" />
+        <div class="input-error" id="civitaiModelUrlError"></div>
+        <button class="confirm-btn" id="confirmRelinkBtn"></button>
+      </div>
+    `;
+
+    const updatedEntry = {
+      file_path: '/models/test.safetensors',
+      model_name: 'Relinked Model',
+      base_model: 'Illustrious',
+      civitai: { id: 777, modelId: 65423, name: 'Relinked Model' },
+    };
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, metadata: updatedEntry }),
+    }));
+    stateStub.virtualScroller.updateSingleItem.mockReturnValue(true);
+
+    const { LoraContextMenu } = await import('../../../static/js/components/ContextMenu/LoraContextMenu.js');
+    const contextMenu = new LoraContextMenu();
+
+    const card = document.createElement('div');
+    card.className = 'model-card';
+    card.dataset.filepath = '/models/test.safetensors';
+    document.body.appendChild(card);
+
+    contextMenu.showMenu(100, 100, card);
+    contextMenu.showRelinkCivitaiModal();
+
+    document.getElementById('civitaiModelUrl').value = 'https://civitai.com/models/65423?modelVersionId=777';
+    await contextMenu._boundRelinkHandler();
+    await flushAsyncTasks();
+
+    expect(stateStub.virtualScroller.updateSingleItem).toHaveBeenCalledWith(
+      '/models/test.safetensors',
+      updatedEntry
+    );
+    // A reload would scroll back to the top and drop the loaded pages.
+    expect(resetAndReloadMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a grid reload when the re-linked card is not in the list', async () => {
+    document.body.innerHTML = `
+      <div id="loraContextMenu" class="context-menu"></div>
+      <div id="relinkCivitaiModal" class="modal">
+        <input type="text" id="civitaiModelUrl" />
+        <div class="input-error" id="civitaiModelUrlError"></div>
+        <button class="confirm-btn" id="confirmRelinkBtn"></button>
+      </div>
+    `;
+
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        metadata: { file_path: '/models/test.safetensors', model_name: 'Relinked Model' },
+      }),
+    }));
+    stateStub.virtualScroller.updateSingleItem.mockReturnValue(false);
+
+    const { LoraContextMenu } = await import('../../../static/js/components/ContextMenu/LoraContextMenu.js');
+    const contextMenu = new LoraContextMenu();
+
+    const card = document.createElement('div');
+    card.className = 'model-card';
+    card.dataset.filepath = '/models/test.safetensors';
+    document.body.appendChild(card);
+
+    contextMenu.showMenu(100, 100, card);
+    contextMenu.showRelinkCivitaiModal();
+
+    document.getElementById('civitaiModelUrl').value = 'https://civitai.com/models/65423?modelVersionId=777';
+    await contextMenu._boundRelinkHandler();
+    await flushAsyncTasks();
+
+    expect(stateStub.virtualScroller.updateSingleItem).toHaveBeenCalled();
+    expect(resetAndReloadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads when patching the re-linked card throws', async () => {
+    document.body.innerHTML = `
+      <div id="loraContextMenu" class="context-menu"></div>
+      <div id="relinkCivitaiModal" class="modal">
+        <input type="text" id="civitaiModelUrl" />
+        <div class="input-error" id="civitaiModelUrlError"></div>
+        <button class="confirm-btn" id="confirmRelinkBtn"></button>
+      </div>
+    `;
+
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        metadata: { file_path: '/models/test.safetensors', model_name: 'Relinked Model' },
+      }),
+    }));
+    stateStub.virtualScroller.updateSingleItem.mockImplementation(() => {
+      throw new Error('card is gone');
+    });
+
+    const { LoraContextMenu } = await import('../../../static/js/components/ContextMenu/LoraContextMenu.js');
+    const contextMenu = new LoraContextMenu();
+
+    const card = document.createElement('div');
+    card.className = 'model-card';
+    card.dataset.filepath = '/models/test.safetensors';
+    document.body.appendChild(card);
+
+    contextMenu.showMenu(100, 100, card);
+    contextMenu.showRelinkCivitaiModal();
+
+    document.getElementById('civitaiModelUrl').value = 'https://civitai.com/models/65423';
+    await contextMenu._boundRelinkHandler();
+    await flushAsyncTasks();
+
+    // The re-link itself succeeded, so no failure toast may be raised.
+    expect(showToastMock).not.toHaveBeenCalledWith(
+      'toast.contextMenu.relinkFailed',
+      expect.anything(),
+      'error'
+    );
+    expect(resetAndReloadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads when a re-link returns no card entry', async () => {
+    document.body.innerHTML = `
+      <div id="loraContextMenu" class="context-menu"></div>
+      <div id="relinkCivitaiModal" class="modal">
+        <input type="text" id="civitaiModelUrl" />
+        <div class="input-error" id="civitaiModelUrlError"></div>
+        <button class="confirm-btn" id="confirmRelinkBtn"></button>
+      </div>
+    `;
+
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true }),
+    }));
+
+    const { LoraContextMenu } = await import('../../../static/js/components/ContextMenu/LoraContextMenu.js');
+    const contextMenu = new LoraContextMenu();
+
+    const card = document.createElement('div');
+    card.className = 'model-card';
+    card.dataset.filepath = '/models/test.safetensors';
+    document.body.appendChild(card);
+
+    contextMenu.showMenu(100, 100, card);
+    contextMenu.showRelinkCivitaiModal();
+
+    document.getElementById('civitaiModelUrl').value = 'https://civitai.com/models/65423';
+    await contextMenu._boundRelinkHandler();
+    await flushAsyncTasks();
+
+    expect(stateStub.virtualScroller.updateSingleItem).not.toHaveBeenCalled();
+    expect(resetAndReloadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('links an external model source without reloading the grid', async () => {
+    document.body.innerHTML = `
+      <div id="loraContextMenu" class="context-menu"></div>
+      <div id="linkHfModal" class="modal">
+        <input type="text" id="hfModelUrl" />
+        <div class="input-error" id="hfModelUrlError"></div>
+        <button class="confirm-btn" id="confirmLinkHfBtn"></button>
+        <div id="hfSupportedSources"></div>
+      </div>
+    `;
+
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        source_url: 'https://huggingface.co/owner/repo',
+        source_platform: 'huggingface',
+        hf_url: 'https://huggingface.co/owner/repo',
+      }),
+    }));
+    stateStub.virtualScroller.updateSingleItem.mockReturnValue(true);
+
+    const { LoraContextMenu } = await import('../../../static/js/components/ContextMenu/LoraContextMenu.js');
+    const contextMenu = new LoraContextMenu();
+
+    const card = document.createElement('div');
+    card.className = 'model-card';
+    card.dataset.filepath = '/models/test.safetensors';
+    document.body.appendChild(card);
+
+    contextMenu.showMenu(100, 100, card);
+    contextMenu.showLinkHfModal();
+
+    document.getElementById('hfModelUrl').value = 'https://huggingface.co/owner/repo';
+    await contextMenu._boundLinkHfHandler();
+    await flushAsyncTasks();
+
+    expect(stateStub.virtualScroller.updateSingleItem).toHaveBeenCalledWith(
+      '/models/test.safetensors',
+      {
+        source_url: 'https://huggingface.co/owner/repo',
+        source_platform: 'huggingface',
+        hf_url: 'https://huggingface.co/owner/repo',
+      }
+    );
+    expect(resetAndReloadMock).not.toHaveBeenCalled();
   });
 
   it('derives relink endpoint prefixes for all model types', async () => {

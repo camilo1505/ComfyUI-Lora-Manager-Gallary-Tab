@@ -24,7 +24,7 @@ from ...services.connectivity_guard import (
     OFFLINE_FRIENDLY_MESSAGE,
     is_expected_offline_error,
 )
-from ...services.metadata_sync_service import MetadataSyncService
+from ...services.metadata_sync_service import MetadataSyncService, normalize_creator_updates
 from ...services.model_file_service import (
     ModelMoveService,
     normalize_relative_folder,
@@ -33,6 +33,7 @@ from ...services.model_scanner import ReconcileScope
 from ...services.preview_asset_service import PreviewAssetService
 from ...services.service_registry import ServiceRegistry
 from ...services.settings_manager import SettingsManager, get_settings_manager
+from ...services.first_run_manager import get_first_run_manager
 from ...services.tag_update_service import TagUpdateService
 from ...services.use_cases import (
     AutoOrganizeInProgressError,
@@ -205,6 +206,10 @@ class ModelPageView:
 
             template_context = {
                 "is_initializing": is_initializing,
+                # First-run gate: the welcome page takes precedence over the
+                # initialization screen (the scanner cache is empty because no
+                # scan has run yet, not because one is in flight).
+                "awaiting_first_scan": get_first_run_manager().is_awaiting_first_scan(),
                 "settings": self._settings,
                 "request": request,
                 "folders": [],
@@ -221,9 +226,14 @@ class ModelPageView:
                         force_refresh=False
                     )
                     template_context["folders"] = getattr(cache, "folders", [])
-                except Exception as cache_error:  # pragma: no cover - logging path
+                except Exception as cache_error:
                     self._logger.error("Error loading cache data: %s", cache_error)
+                    # Render the initialization view in its explicit error
+                    # state: pretending to be initializing would send the
+                    # page into a poll/reload loop, because init-status
+                    # reports the (idle) scanner as complete.
                     template_context["is_initializing"] = True
+                    template_context["init_error"] = str(cache_error)
 
             if self._page_context_provider is not None:
                 try:
@@ -393,6 +403,12 @@ class ModelListingHandler:
             == "true",
             "tags": request.query.get("search_tags", "false").lower() == "true",
             "creator": request.query.get("search_creator", "false").lower() == "true",
+            "trigger_words": (
+                request.query.get("search_trigger_words", "false").lower() == "true"
+            ),
+            "wildcard_keys": (
+                request.query.get("search_wildcard_keys", "false").lower() == "true"
+            ),
             "recursive": request.query.get("recursive", "true").lower() == "true",
         }
 
@@ -605,7 +621,11 @@ class ModelManagementHandler:
             if not model_data.get("sha256"):
                 if sha256:
                     model_data["sha256"] = sha256
-                    model_data["hash_status"] = model_data.get("hash_status", hash_status)
+                    # A hash is present, so the status is "completed" by
+                    # definition. Trusting the stale value here used to write
+                    # "pending" back over a finished hash, which made the next
+                    # fetch re-read the whole multi-GB file.
+                    model_data["hash_status"] = "completed"
                     data_to_save = model_data.copy()
                     data_to_save.pop("folder", None)
                     await MetadataManager.save_metadata(file_path, data_to_save)
@@ -632,10 +652,17 @@ class ModelManagementHandler:
                 model_data=model_data,
                 update_cache_func=self._service.scanner.update_single_model_cache,
             )
-            if not success:
-                return web.json_response({"success": False, "error": error})
-
             formatted = await self._service.format_response(model_data)
+            if not success:
+                # The lookup failed (e.g. the model is not on CivitAI), but the
+                # on-demand hash calculation above may just have stored a hash
+                # and the failed lookup may have flagged the entry. Hand the
+                # refreshed entry back so the card shows it without a reload.
+                payload: Dict[str, Any] = {"success": False, "error": error}
+                if formatted is not None:
+                    payload["metadata"] = formatted
+                return web.json_response(payload)
+
             if formatted is None:
                 return web.json_response(
                     {"success": False, "error": "Model entry is corrupted (missing file_path)"},
@@ -687,6 +714,22 @@ class ModelManagementHandler:
                 metadata_path
             )
 
+            # The relink payload is built from the sidecar and then becomes the
+            # cache entry. For checkpoint/other libraries sub_type is derived
+            # from the root that holds the file, but the sidecar may be stale
+            # (imported before the move), missing (freshly recreated) or seeded
+            # with CivitAI's own model type ("Checkpoint" for a UNet file).
+            # Carry the location-derived value into the payload so the rebuilt
+            # sidecar and cache keep the model under the loader that can load
+            # it, instead of flipping it to a checkpoint until the next restart.
+            resolve_sub_type = getattr(
+                self._service.scanner, "resolve_sub_type_for_path", None
+            )
+            if callable(resolve_sub_type) and isinstance(local_metadata, dict):
+                resolved_sub_type = resolve_sub_type(file_path)
+                if resolved_sub_type:
+                    local_metadata["sub_type"] = resolved_sub_type
+
             relink_kwargs = {
                 "file_path": file_path,
                 "metadata": local_metadata,
@@ -700,7 +743,7 @@ class ModelManagementHandler:
                 **relink_kwargs
             )
 
-            await self._service.scanner.update_single_model_cache(
+            cache_entry = await self._service.scanner.update_single_model_cache(
                 file_path, file_path, updated_metadata
             )
 
@@ -714,13 +757,27 @@ class ModelManagementHandler:
                     f"Model successfully re-linked to Civitai model {model_id}"
                     + (f" version {model_version_id}" if model_version_id else "")
                 )
-            return web.json_response(
-                {
-                    "success": True,
-                    "message": message,
-                    "hash": updated_metadata.get("sha256", ""),
-                }
-            )
+            response_payload: Dict[str, Any] = {
+                "success": True,
+                "message": message,
+                "hash": updated_metadata.get("sha256", ""),
+            }
+            # Hand the reformatted cache entry back so the grid can patch the
+            # one re-linked card in place. Without it the frontend has to
+            # re-fetch the listing, which drops a user who re-links a card far
+            # down the library back to the top of page 1. Formatting failures
+            # must not fail the request: the re-link is already persisted.
+            if isinstance(cache_entry, dict):
+                try:
+                    formatted = await self._service.format_response(cache_entry)
+                except Exception as exc:
+                    self._logger.warning(
+                        "Unable to format re-linked entry for %s: %s", file_path, exc
+                    )
+                    formatted = None
+                if formatted is not None:
+                    response_payload["metadata"] = formatted
+            return web.json_response(response_payload)
         except ValueError as exc:
             return web.json_response({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
@@ -941,7 +998,23 @@ class ModelManagementHandler:
             if not file_path:
                 return web.Response(text="File path is required", status=400)
 
+            if not os.path.isfile(os.path.abspath(file_path)):
+                return web.json_response(
+                    {
+                        "success": False,
+                        "error": "Model file no longer exists; refresh the model list before editing metadata",
+                    },
+                    status=409,
+                )
+
             metadata_updates = {k: v for k, v in data.items() if k != "file_path"}
+            try:
+                metadata_updates = normalize_creator_updates(metadata_updates)
+            except ValueError as exc:
+                return web.json_response(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
 
             updated_metadata = await self._metadata_sync.save_metadata_updates(
                 file_path=file_path,
@@ -957,9 +1030,16 @@ class ModelManagementHandler:
             from ...services.auto_tag_service import extract_auto_tags
             auto_tags = extract_auto_tags(updated_metadata)
 
-            return web.json_response(
-                {"success": True, "auto_tags": auto_tags}
-            )
+            response_payload: Dict[str, Any] = {"success": True, "auto_tags": auto_tags}
+            if "quantization" in metadata_updates:
+                # Let the client refresh the badge with the authoritative
+                # (normalized / recomputed) value instead of its own input.
+                response_payload["quantization"] = updated_metadata.get("quantization")
+                response_payload["quantization_source"] = updated_metadata.get(
+                    "quantization_source"
+                )
+
+            return web.json_response(response_payload)
         except Exception as exc:
             self._logger.error("Error saving metadata: %s", exc, exc_info=True)
             return web.Response(text=str(exc), status=500)
@@ -975,6 +1055,15 @@ class ModelManagementHandler:
 
             if not isinstance(new_tags, list):
                 return web.Response(text="Tags must be a list", status=400)
+
+            if not os.path.isfile(os.path.abspath(file_path)):
+                return web.json_response(
+                    {
+                        "success": False,
+                        "error": "Model file no longer exists; refresh the model list before editing metadata",
+                    },
+                    status=409,
+                )
 
             tags, auto_tags = await self._tag_update_service.add_tags(
                 file_path=file_path,
@@ -1074,6 +1163,87 @@ class ModelManagementHandler:
                 "Error verifying duplicate models: %s", exc, exc_info=True
             )
             return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+    async def calculate_model_hash(self, request: web.Request) -> web.Response:
+        """Calculate the SHA256 hash of a single model on demand.
+
+        Checkpoint and other-model scans deliberately leave ``sha256`` empty
+        and store ``hash_status="pending"`` (hashing a 10 GB file during
+        startup is not acceptable).  The model modal exposes the pending state
+        and calls this endpoint so the user can obtain the hash to search for
+        the file on other sites.
+        """
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        file_path = data.get("file_path") if isinstance(data, dict) else None
+        if not file_path:
+            return web.json_response(
+                {"success": False, "error": "File path is required"}, status=400
+            )
+
+        cache = await self._service.scanner.get_cached_data()
+        model_data = next(
+            (item for item in cache.raw_data if item.get("file_path") == file_path),
+            None,
+        )
+        if not model_data:
+            return web.json_response(
+                {"success": False, "error": "Model not found in cache"}, status=404
+            )
+
+        existing_hash = (model_data.get("sha256") or "").strip()
+        if existing_hash and model_data.get("hash_status", "completed") == "completed":
+            return web.json_response(
+                {
+                    "success": True,
+                    "sha256": existing_hash,
+                    "hash_status": "completed",
+                }
+            )
+
+        scanner = self._service.scanner
+        calculate_hash = getattr(scanner, "calculate_hash_for_model", None)
+        if calculate_hash is None:
+            return web.json_response(
+                {
+                    "success": False,
+                    "error": "On-demand hash calculation is not supported for this model type",
+                },
+                status=400,
+            )
+
+        self._logger.info("On-demand hash calculation triggered for %s", file_path)
+        sha256 = await calculate_hash(file_path)
+        if not sha256:
+            return web.json_response(
+                {
+                    "success": False,
+                    "error": "Failed to calculate SHA256 hash",
+                    "hash_status": "failed",
+                },
+                status=500,
+            )
+
+        # calculate_hash_for_model already rewrote .metadata.json and updated
+        # the in-memory cache entry; persist the cache so the hash survives a
+        # restart without waiting for the next full scan.
+        model_data["sha256"] = sha256.lower()
+        model_data["hash_status"] = "completed"
+        persist_cache = getattr(scanner, "_persist_current_cache", None)
+        if persist_cache is not None:
+            await persist_cache()
+
+        formatted = await self._service.format_response(model_data)
+        return web.json_response(
+            {
+                "success": True,
+                "sha256": sha256,
+                "hash_status": "completed",
+                "metadata": formatted,
+            }
+        )
 
 
 class ModelQueryHandler:
@@ -1302,24 +1472,22 @@ class ModelQueryHandler:
             duplicates = self._service.find_duplicate_hashes()
             result = []
             cache = await self._service.scanner.get_cached_data()
+            models_by_path = {
+                model["file_path"]: model for model in cache.raw_data
+            }
 
             for sha256, paths in duplicates.items():
                 # Collect all models in this group
                 all_models = []
                 for path in paths:
-                    model = next(
-                        (m for m in cache.raw_data if m["file_path"] == path), None
-                    )
+                    model = models_by_path.get(path)
                     if model:
                         all_models.append(model)
 
                 # Include primary if not already in paths
                 primary_path = self._service.get_path_by_hash(sha256)
                 if primary_path and primary_path not in paths:
-                    primary_model = next(
-                        (m for m in cache.raw_data if m["file_path"] == primary_path),
-                        None,
-                    )
+                    primary_model = models_by_path.get(primary_path)
                     if primary_model:
                         all_models.insert(0, primary_model)
 
@@ -1601,9 +1769,24 @@ class ModelQueryHandler:
             file_path = request.query.get("file_path")
             if not file_path:
                 return web.Response(text="File path is required", status=400)
-            metadata = await self._service.get_model_metadata(file_path)
+            metadata, partial, offline = await self._service.get_model_metadata_with_fallback(
+                file_path
+            )
             if metadata is not None:
-                return web.json_response({"success": True, "metadata": metadata})
+                return web.json_response(
+                    {
+                        "success": True,
+                        "metadata": metadata,
+                        # ``partial``: rebuilt from the cache because the
+                        # .metadata.json could not be read (offline drive,
+                        # unmounted share, missing/corrupt sidecar).
+                        # ``offline``: the model path is not under a reachable
+                        # root, so file actions will fail even when the sidecar
+                        # itself is readable (centralized sidecar storage).
+                        "partial": partial,
+                        "offline": offline,
+                    }
+                )
             return web.json_response(
                 {
                     "success": False,
@@ -1740,10 +1923,16 @@ class ModelQueryHandler:
                 or allow_selling_generated_content is not None
             )
 
-            matching_paths = await self._service.search_relative_paths(
-                search,
-                limit,
-                offset,
+            match_model_name = request.query.get("match_model_name", "").lower() in (
+                "1",
+                "true",
+            )
+            include_model_name = request.query.get("include_model_name", "").lower() in (
+                "1",
+                "true",
+            )
+
+            search_kwargs = dict(
                 folder=folder,
                 recursive=recursive,
                 base_models=base_models,
@@ -1754,6 +1943,29 @@ class ModelQueryHandler:
                 credit_required=credit_required,
                 allow_selling_generated_content=allow_selling_generated_content,
                 apply_filters=apply_filters,
+            )
+
+            if match_model_name or include_model_name:
+                matches = await self._service.search_relative_path_matches(
+                    search,
+                    limit,
+                    offset,
+                    match_model_name=match_model_name,
+                    **search_kwargs,
+                )
+                payload = {
+                    "success": True,
+                    "relative_paths": [match["relative_path"] for match in matches],
+                }
+                if include_model_name:
+                    payload["items"] = matches
+                return web.json_response(payload)
+
+            matching_paths = await self._service.search_relative_paths(
+                search,
+                limit,
+                offset,
+                **search_kwargs,
             )
             return web.json_response(
                 {"success": True, "relative_paths": matching_paths}
@@ -1807,6 +2019,15 @@ class ModelQueryHandler:
                 exc_info=True,
             )
             return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+
+def _is_truthy(value: Any) -> bool:
+    """Parse an optional boolean flag from a query string or JSON body.
+
+    Strict: only ``True``/``1`` and the strings ``1``/``true``/``yes``/``on``
+    count, so ``"false"`` or ``0`` stay false.
+    """
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ModelDownloadHandler:
@@ -2037,6 +2258,26 @@ class ModelDownloadHandler:
             # Normalize falsy payloads (e.g. {}) to None (#1058)
             file_params = (json.loads(file_params_json) if file_params_json else None) or None
 
+            resolved = {}
+            if self._download_coordinator is not None:
+                try:
+                    resolved = await self._download_coordinator.resolve_download_target({
+                        "model_id": model_id,
+                        "model_version_id": model_version_id,
+                        "source": source,
+                        "file_params": file_params,
+                    })
+                except Exception as exc:
+                    # Queueing remains available during metadata outages. The
+                    # queue service conservatively dedups these unresolved rows.
+                    self._logger.warning("Could not canonicalize download target: %s", exc)
+
+            model_id = resolved.get("model_id", model_id)
+            model_version_id = resolved.get("model_version_id", model_version_id)
+            model_name = model_name or resolved.get("model_name", "")
+            version_name = version_name or resolved.get("version_name", "")
+            file_params = resolved.get("file_params", file_params)
+
             service = await DownloadQueueService.get_instance()
             item = await service.add_to_queue(
                 download_id=download_id,
@@ -2048,7 +2289,14 @@ class ModelDownloadHandler:
                 source=source,
                 file_params=file_params,
             )
-            return web.json_response({"success": True, "item": item})
+            duplicate = item.pop("duplicate", False)
+            return web.json_response({
+                "success": True,
+                "queued": bool(item) and not duplicate,
+                "duplicate": duplicate,
+                "reason": "already_queued" if duplicate else None,
+                "item": item,
+            })
         except Exception as exc:
             self._logger.error(
                 "Error adding to download queue: %s", exc, exc_info=True
@@ -2192,6 +2440,11 @@ class ModelDownloadHandler:
             download_id = request.query.get("download_id")
             id_str = request.query.get("id")
             item_id = int(id_str) if id_str else None
+            # ``start=true`` runs the retried download on the backend. The
+            # companion extension omits it (it drains the queue itself); a
+            # client without the extension would otherwise leave the row
+            # ``queued`` forever, since the SQLite queue has no executor.
+            start = _is_truthy(request.query.get("start"))
 
             if not download_id and not item_id:
                 return web.json_response(
@@ -2210,12 +2463,55 @@ class ModelDownloadHandler:
                 return web.json_response(
                     {"success": False, "error": "History item not found or not retryable"}
                 )
-            return web.json_response({"success": True, "item": item})
+            if not start:
+                return web.json_response({"success": True, "item": item})
+
+            result = await self._start_queued_download(item)
+            payload = dict(result)
+            payload["item"] = item
+            payload["started"] = True
+            if not result.get("success", False):
+                status = 429 if result.get("reason") == "rate_limited" else 500
+                return web.json_response(payload, status=status)
+            return web.json_response(payload)
+        except DownloadModelValidationError as exc:
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
+        except DownloadModelEarlyAccessError as exc:
+            self._logger.warning("Early access error: %s", exc)
+            return web.json_response({"success": False, "error": str(exc)}, status=401)
         except Exception as exc:
             self._logger.error(
                 "Error retrying download from history: %s", exc, exc_info=True
             )
             return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+    async def _start_queued_download(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Start a re-queued download without a client-side executor.
+
+        ``retry_from_history`` only writes a ``queued`` row. The queue is
+        normally drained by the companion browser extension, so callers
+        without it (headless or third-party integrations) pass
+        ``start=true`` to have the backend run the download now. The payload
+        mirrors what the extension sends on retry, and reuses the re-queued
+        ``download_id`` so the normal status transitions keep updating the
+        same row.
+        """
+        file_params: Any = item.get("file_params")
+        if isinstance(file_params, str):
+            try:
+                file_params = json.loads(file_params) or None
+            except json.JSONDecodeError:
+                file_params = None
+
+        payload = {
+            "model_id": item.get("model_id"),
+            "model_version_id": item.get("model_version_id"),
+            "download_id": item.get("download_id"),
+            "use_default_paths": True,
+            "source": item.get("source") or "retry",
+            "file_params": file_params or None,
+        }
+        return await self._download_use_case.execute(payload)
 
     async def retry_all_failed_downloads(self, request: web.Request) -> web.Response:
         try:
@@ -2616,7 +2912,7 @@ class ModelMoveHandler:
                 return web.json_response(
                     {"success": False, "error": "Folder path is required"}, status=400
                 )
-            dry_run = bool(data.get("dry_run"))
+            dry_run = _is_truthy(data.get("dry_run"))
             result = await self._move_service.delete_folder(
                 folder_path, dry_run=dry_run
             )
@@ -2759,14 +3055,24 @@ class ModelAutoOrganizeHandler:
         self._logger = logger
 
     async def auto_organize_models(self, request: web.Request) -> web.Response:
+        # ``dry_run`` may come from the query string or the POST body; either
+        # one set to a true value makes the request a preview. ``file_paths``
+        # scopes a preview and may come from either side too: a POST body, or
+        # repeated ``file_paths`` query params for GET-only clients. A body
+        # value wins when both are present.
+        dry_run = False
         try:
-            file_paths = None
+            file_paths = [
+                path for path in request.query.getall("file_paths", None) or [] if path
+            ] or None
             exclusion_patterns = None
             settings_manager = get_settings_manager()
+            dry_run = _is_truthy(request.query.get("dry_run"))
             if request.method == "POST":
                 try:
                     data = await request.json()
-                    file_paths = data.get("file_paths")
+                    file_paths = data.get("file_paths") or file_paths
+                    dry_run = dry_run or _is_truthy(data.get("dry_run"))
                     if "exclusion_patterns" in data:
                         exclusion_patterns = (
                             settings_manager.normalize_auto_organize_exclusions(
@@ -2778,10 +3084,14 @@ class ModelAutoOrganizeHandler:
 
             result = await self._use_case.execute(
                 file_paths=file_paths,
-                progress_callback=self._progress_callback,
+                # A dry run is a plain request/response preview: no progress
+                # toast, and nothing changed on disk to broadcast.
+                progress_callback=None if dry_run else self._progress_callback,
                 exclusion_patterns=exclusion_patterns,
+                dry_run=dry_run,
             )
-            _broadcast_models_changed()
+            if not dry_run:
+                _broadcast_models_changed()
             return web.json_response(result.to_dict())
         except AutoOrganizeInProgressError:
             return web.json_response(
@@ -2793,16 +3103,18 @@ class ModelAutoOrganizeHandler:
             )
         except Exception as exc:
             self._logger.error("Error in auto_organize_models: %s", exc, exc_info=True)
-            try:
-                await self._progress_callback.on_progress(
-                    {
-                        "type": "auto_organize_progress",
-                        "status": "error",
-                        "error": str(exc),
-                    }
-                )
-            except Exception:  # pragma: no cover - defensive reporting
-                pass
+            # A dry run never reports progress, so its failure must not either.
+            if not dry_run:
+                try:
+                    await self._progress_callback.on_progress(
+                        {
+                            "type": "auto_organize_progress",
+                            "status": "error",
+                            "error": str(exc),
+                        }
+                    )
+                except Exception:  # pragma: no cover - defensive reporting
+                    pass
             return web.json_response({"success": False, "error": str(exc)}, status=500)
 
     async def get_auto_organize_progress(self, request: web.Request) -> web.Response:
@@ -2839,12 +3151,37 @@ class ModelFilenameTemplateHandler:
         self._logger = logger
 
     async def apply_filename_template(self, request: web.Request) -> web.Response:
+        # ``file_paths`` scopes a bulk-selection apply, ``folder_paths`` scopes
+        # it to one or more absolute directories (recursive), and ``dry_run``
+        # returns the rename plan without touching the disk. All three may come
+        # from the POST body or the query string (the browser extension is
+        # GET-only); a body value wins when both are present.
+        file_paths = None
+        folder_paths = None
+        dry_run = False
         try:
-            file_paths = None
+            dry_run = _is_truthy(request.query.get("dry_run"))
+            raw_query_folder_paths = [
+                path.strip()
+                for value in request.query.getall("folder_paths", [])
+                for path in value.split(",")
+                if path.strip()
+            ]
+            folder_paths = raw_query_folder_paths or None
             if request.method == "POST":
                 try:
                     data = await request.json()
                     file_paths = data.get("file_paths")
+                    body_folder_paths = data.get("folder_paths")
+                    if isinstance(body_folder_paths, str):
+                        body_folder_paths = [body_folder_paths]
+                    if isinstance(body_folder_paths, (list, tuple)):
+                        folder_paths = [
+                            path
+                            for path in body_folder_paths
+                            if isinstance(path, str) and path.strip()
+                        ]
+                    dry_run = dry_run or _is_truthy(data.get("dry_run"))
                 except Exception:  # pragma: no cover - permissive path
                     pass
             else:
@@ -2860,9 +3197,12 @@ class ModelFilenameTemplateHandler:
 
             result = await self._use_case.execute(
                 file_paths=file_paths,
-                progress_callback=self._progress_callback,
+                folder_paths=folder_paths,
+                dry_run=dry_run,
+                progress_callback=None if dry_run else self._progress_callback,
             )
-            _broadcast_models_changed()
+            if not dry_run:
+                _broadcast_models_changed()
             return web.json_response(result.to_dict())
         except AutoOrganizeInProgressError:
             return web.json_response(
@@ -2872,20 +3212,26 @@ class ModelFilenameTemplateHandler:
                 },
                 status=409,
             )
+        except ValueError as exc:
+            # A folder outside the configured library roots is a request error,
+            # not a server failure: report it without a progress toast.
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
             self._logger.error(
                 "Error in apply_filename_template: %s", exc, exc_info=True
             )
-            try:
-                await self._progress_callback.on_progress(
-                    {
-                        "type": "filename_template_progress",
-                        "status": "error",
-                        "error": str(exc),
-                    }
-                )
-            except Exception:  # pragma: no cover - defensive reporting
-                pass
+            # A dry run never reports progress, so its failure must not either.
+            if not dry_run:
+                try:
+                    await self._progress_callback.on_progress(
+                        {
+                            "type": "filename_template_progress",
+                            "status": "error",
+                            "error": str(exc),
+                        }
+                    )
+                except Exception:  # pragma: no cover - defensive reporting
+                    pass
             return web.json_response({"success": False, "error": str(exc)}, status=500)
 
 
@@ -3699,6 +4045,7 @@ class ModelHandlerSet:
             "rename_model": self.management.rename_model,
             "bulk_delete_models": self.management.bulk_delete_models,
             "verify_duplicates": self.management.verify_duplicates,
+            "calculate_model_hash": self.management.calculate_model_hash,
             "get_top_tags": self.query.get_top_tags,
             "search_tags": self.query.search_tags,
             "get_base_models": self.query.get_base_models,

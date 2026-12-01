@@ -3,17 +3,22 @@ import { modalManager } from '../../managers/ModalManager.js';
 import { state } from '../../state/index.js';
 import { getModelApiClient, resetAndReload } from '../../api/modelApiFactory.js';
 import { bulkManager } from '../../managers/BulkManager.js';
-import { MODEL_CONFIG } from '../../api/apiConfig.js';
+import { MODEL_CONFIG, MODEL_TYPES, isValidModelType } from '../../api/apiConfig.js';
 import { translate } from '../../utils/i18nHelpers.js';
 import { getNsfwLevelSelector } from '../shared/NsfwLevelSelector.js';
 import { classifyModelRelinkUrl } from '../../utils/civitaiUtils.js';
 import { parseModelSourceUrl, getModelSourceInfo } from '../../utils/modelSourceHelpers.js';
 import { escapeHtml } from '../shared/utils.js';
+import { openQuantizationEditor } from '../shared/QuantizationEditor.js';
 
 // Mixin with shared functionality for LoraContextMenu and CheckpointContextMenu
 export const ModelContextMenuMixin = {
     isExcludedView() {
         return state?.pages?.[state.currentPageType]?.viewMode === 'excluded';
+    },
+
+    isWorkflowMenu() {
+        return this.modelType === MODEL_TYPES.WORKFLOW;
     },
 
     updateExcludeMenuItem() {
@@ -115,9 +120,51 @@ export const ModelContextMenuMixin = {
             lora: 'loras',
             checkpoint: 'checkpoints',
             embedding: 'embeddings',
-            other: 'other'
+            other: 'other',
+            workflow: 'workflows'
         };
-        return prefixMap[this.modelType] || 'loras';
+        if (prefixMap[this.modelType]) {
+            return prefixMap[this.modelType];
+        }
+        // Some context menus store the plural page type (e.g. WorkflowContextMenu
+        // uses 'workflows'), which is also a valid route prefix.
+        return isValidModelType(this.modelType) ? this.modelType : 'loras';
+    },
+
+    /**
+     * Reflect a finished re-link/link on the card that triggered it.
+     *
+     * Both link flows used to end in resetAndReload(), which re-fetches page 1
+     * and scrolls the grid to the top: a user who re-linked a card deep in the
+     * library lost their place and every page loaded below it. The card can be
+     * rebuilt from the updated fields instead, so only fall back to a reload
+     * when the card is not part of the current list (e.g. it was filtered away
+     * by the new metadata, or no scroller is active).
+     *
+     * @param {string} filePath - File path of the card that was linked.
+     * @param {Object} [updatedItem] - Refreshed fields for that card.
+     */
+    async applyLinkedCardUpdate(filePath, updatedItem) {
+        if (updatedItem) {
+            try {
+                const scroller = state.virtualScroller;
+                if (
+                    typeof scroller?.updateSingleItem === 'function'
+                    && scroller.updateSingleItem(filePath, updatedItem)
+                ) {
+                    return;
+                }
+            } catch (error) {
+                // A failed patch must not report the (already persisted) link
+                // as failed; fall through to the reload below.
+                console.error('Error updating linked model card:', error);
+            }
+        }
+
+        const resetFn = this.resetAndReload || resetAndReload;
+        if (typeof resetFn === 'function') {
+            await resetFn(false);
+        }
     },
 
     showRelinkCivitaiModal() {
@@ -175,21 +222,23 @@ export const ModelContextMenuMixin = {
                 });
 
                 if (!response.ok) {
-                    throw new Error(`Failed to re-link model: ${response.statusText}`);
+                    throw new Error(`Failed to re-link: ${response.statusText}`);
                 }
 
                 const data = await response.json();
 
                 if (data.success) {
-                    showToast(
-                        isCivArchive ? 'toast.contextMenu.linkCivArchSuccess' : 'toast.contextMenu.relinkSuccess',
-                        {},
-                        'success'
-                    );
-                    // Reload the current view to show updated data
-                    await this.resetAndReload();
+                    const isWorkflow = this.isWorkflowMenu();
+                    const successKey = isCivArchive
+                        ? (isWorkflow ? 'workflows.relink.civArchiveSuccess' : 'toast.contextMenu.linkCivArchSuccess')
+                        : (isWorkflow ? 'workflows.relink.success' : 'toast.contextMenu.relinkSuccess');
+                    showToast(successKey, {}, 'success');
+                    // Patch the card the user acted on instead of reloading the
+                    // whole grid, which would scroll back to the top and drop
+                    // every page loaded below it.
+                    await this.applyLinkedCardUpdate(filePath, data.metadata);
                 } else {
-                    throw new Error(data.error || 'Failed to re-link model');
+                    throw new Error(data.error || 'Failed to re-link');
                 }
             } catch (error) {
                 console.error('Error re-linking model:', error);
@@ -269,7 +318,11 @@ export const ModelContextMenuMixin = {
                 const data = await response.json();
                 if (data.success) {
                     showToast('toast.contextMenu.linkHfSuccess', {}, 'success');
-                    await this.resetAndReload();
+                    await this.applyLinkedCardUpdate(filePath, {
+                        source_url: data.source_url,
+                        source_platform: data.source_platform,
+                        hf_url: data.hf_url,
+                    });
                 } else {
                     throw new Error(data.error || 'Failed to link model');
                 }
@@ -532,6 +585,9 @@ export const ModelContextMenuMixin = {
                 return true;
             case 'set-nsfw':
                 this.showNSFWLevelSelector(null, null, this.currentCard);
+                return true;
+            case 'edit-precision':
+                openQuantizationEditor(this.currentCard);
                 return true;
             case 'check-updates':
                 this.checkUpdatesForCurrentModel();

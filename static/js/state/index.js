@@ -29,6 +29,10 @@ const DEFAULT_SETTINGS_BASE = Object.freeze({
     default_embedding_root: '',
     default_other_roots: {},
     enable_other_models: false,
+    enable_workflows: false,
+    workflow_path: '',
+    enable_wildcards: false,
+    wildcard_path: '',
     enabled_other_sub_types: ['vae', 'upscaler', 'text_encoder'],
     recipes_path: '',
     base_model_path_mappings: {},
@@ -44,6 +48,8 @@ const DEFAULT_SETTINGS_BASE = Object.freeze({
     mature_blur_level: 'R',
     card_blur_amount: 8,
     autoplay_on_hover: false,
+    card_preview_cycle: true,
+    card_preview_cycle_interval: 2,
     display_density: 'default',
     recipes_layout: 'grid',
     card_info_display: 'always',
@@ -107,6 +113,8 @@ const loraPreviewVersions = getMapFromStorage('loras_preview_versions');
 const checkpointPreviewVersions = getMapFromStorage('checkpoints_preview_versions');
 const embeddingPreviewVersions = getMapFromStorage('embeddings_preview_versions');
 const otherPreviewVersions = getMapFromStorage('other_preview_versions');
+const workflowPreviewVersions = getMapFromStorage('workflows_preview_versions');
+const wildcardPreviewVersions = getMapFromStorage('wildcards_preview_versions');
 
 export const state = {
     // Global state
@@ -132,6 +140,7 @@ export const state = {
                 modelname: true,
                 tags: false,
                 creator: false,
+                triggerWords: false,
                 recursive: getStorageItem(`${MODEL_TYPES.LORA}_recursiveSearch`, true),
             },
             filters: {
@@ -333,6 +342,78 @@ export const state = {
                 sortBy: 'name:asc',
                 search: '',
             },
+            activeViewSnapshot: null,
+        },
+
+        [MODEL_TYPES.WORKFLOW]: {
+            currentPage: 1,
+            isLoading: false,
+            hasMore: true,
+            sortBy: 'name',
+            activeFolder: getStorageItem(`${MODEL_TYPES.WORKFLOW}_activeFolder`),
+            previewVersions: workflowPreviewVersions,
+            searchManager: null,
+            searchOptions: {
+                filename: true,
+                modelname: true,
+                tags: false,
+                creator: false,
+                recursive: getStorageItem(`${MODEL_TYPES.WORKFLOW}_recursiveSearch`, true),
+            },
+            filters: {
+                baseModel: [],
+                tags: {},
+                license: {},
+                modelTypes: [],
+                search: '',
+                tagLogic: 'any',
+            },
+            bulkMode: false,
+            selectedModels: new Set(),
+            metadataCache: new Map(),
+            showFavoritesOnly: false,
+            showUpdateAvailableOnly: false,
+            duplicatesMode: false,
+            viewMode: 'active',
+            excludedViewState: {
+                sortBy: 'name:asc',
+                search: '',
+            },
+            activeViewSnapshot: null,
+        },
+
+        [MODEL_TYPES.WILDCARD]: {
+            currentPage: 1,
+            isLoading: false,
+            hasMore: true,
+            sortBy: 'name',
+            activeFolder: getStorageItem(`${MODEL_TYPES.WILDCARD}_activeFolder`),
+            previewVersions: wildcardPreviewVersions,
+            searchManager: null,
+            searchOptions: {
+                filename: true,
+                modelname: true,
+                wildcardKeys: true,
+                tags: false,
+                creator: false,
+                recursive: getStorageItem(`${MODEL_TYPES.WILDCARD}_recursiveSearch`, true),
+            },
+            filters: {
+                baseModel: [],
+                tags: {},
+                license: {},
+                modelTypes: [],
+                search: '',
+                tagLogic: 'any',
+            },
+            bulkMode: false,
+            selectedModels: new Set(),
+            metadataCache: new Map(),
+            showFavoritesOnly: false,
+            showUpdateAvailableOnly: false,
+            duplicatesMode: false,
+            viewMode: 'active',
+            excludedViewState: { sortBy: 'name:asc', search: '' },
             activeViewSnapshot: null,
         }
     },

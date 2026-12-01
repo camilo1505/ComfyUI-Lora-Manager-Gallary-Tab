@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { QUANTIZATION_EDITOR_MODULE } = vi.hoisted(() => ({
+  QUANTIZATION_EDITOR_MODULE: new URL('../../../static/js/components/shared/QuantizationEditor.js', import.meta.url).pathname,
+}));
+
+vi.mock(QUANTIZATION_EDITOR_MODULE, () => ({
+  openQuantizationEditor: vi.fn(),
+}));
+
 import { ModelContextMenuMixin } from '../../../static/js/components/ContextMenu/ModelContextMenuMixin.js';
+import { openQuantizationEditor } from '../../../static/js/components/shared/QuantizationEditor.js';
 
 describe('ModelContextMenuMixin.getModelTypePrefix', () => {
   it('maps every known model type to its API route prefix', () => {
@@ -9,9 +18,31 @@ describe('ModelContextMenuMixin.getModelTypePrefix', () => {
     expect(ModelContextMenuMixin.getModelTypePrefix.call({ modelType: 'embedding' })).toBe('embeddings');
   });
 
+  it('maps workflows to the workflows prefix', () => {
+    expect(ModelContextMenuMixin.getModelTypePrefix.call({ modelType: 'workflow' })).toBe('workflows');
+    // WorkflowContextMenu stores the plural page type.
+    expect(ModelContextMenuMixin.getModelTypePrefix.call({ modelType: 'workflows' })).toBe('workflows');
+  });
+
   it('falls back to the loras prefix for unknown types', () => {
     expect(ModelContextMenuMixin.getModelTypePrefix.call({ modelType: 'unknown' })).toBe('loras');
     expect(ModelContextMenuMixin.getModelTypePrefix.call({})).toBe('loras');
+  });
+});
+
+describe('ModelContextMenuMixin.updateExcludeMenuItem', () => {
+  function setupMenu(isExcludedView = false) {
+    document.body.innerHTML = '<div id="menu"><div data-action="exclude"></div></div>';
+    return { menu: document.getElementById('menu'), isExcludedView: () => isExcludedView };
+  }
+
+  it('excludes a model on model pages', () => {
+    const context = { ...setupMenu(), modelType: 'lora' };
+    ModelContextMenuMixin.updateExcludeMenuItem.call(context);
+
+    const item = context.menu.querySelector('[data-action]');
+    expect(item.dataset.action).toBe('exclude');
+    expect(item.textContent).toContain('Exclude model');
   });
 });
 
@@ -124,5 +155,27 @@ describe('ModelContextMenuMixin._renderSupportedSources', () => {
     const html = document.getElementById('hfSupportedSources').innerHTML;
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;img');
+  });
+});
+
+
+describe('ModelContextMenuMixin precision editing', () => {
+  beforeEach(() => {
+    openQuantizationEditor.mockClear();
+  });
+
+  it('opens the shared precision editor for the right-clicked card', () => {
+    const card = {
+      dataset: { filepath: '/models/example.safetensors' },
+      querySelector: vi.fn(() => null),
+    };
+
+    const handled = ModelContextMenuMixin.handleCommonMenuActions.call(
+      { currentCard: card },
+      'edit-precision'
+    );
+
+    expect(handled).toBe(true);
+    expect(openQuantizationEditor).toHaveBeenCalledWith(card);
   });
 });

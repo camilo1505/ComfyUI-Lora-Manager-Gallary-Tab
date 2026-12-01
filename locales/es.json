@@ -156,7 +156,9 @@
             "embeddingNameCopied": "Sintaxis de embedding copiada",
             "modelNameCopied": "Nombre del modelo copiado",
             "sendCheckpointToWorkflow": "Enviar a ComfyUI",
-            "sendEmbeddingToWorkflow": "Enviar a ComfyUI"
+            "sendEmbeddingToWorkflow": "Enviar a ComfyUI",
+            "openInComfyUI": "Abrir en ComfyUI",
+            "copyWorkflowToClipboard": "Copiar el workflow al portapapeles"
         },
         "nsfw": {
             "matureContent": "Contenido para adultos",
@@ -188,7 +190,9 @@
         },
         "footer": {
             "versionCount": "{count} versiones",
-            "viewAllVersions": "Ver todas las versiones locales"
+            "viewAllVersions": "Ver todas las versiones locales",
+            "quantManual": "Definido manualmente — volver a vincular o escanear de nuevo no lo cambiará",
+            "quantResetAuto": "Restablecer a Auto"
         }
     },
     "globalContextMenu": {
@@ -254,6 +258,8 @@
             "checkpoints": "Checkpoints",
             "embeddings": "Embeddings",
             "other": "Otros",
+            "workflows": "Workflows",
+            "wildcards": "Comodines",
             "statistics": "Estadísticas",
             "outputs": "Salidas"
         },
@@ -271,6 +277,7 @@
                 "loraName": "Nombre de archivo LoRA",
                 "loraModel": "Nombre del modelo LoRA",
                 "prompt": "Prompt",
+                "triggerWords": "Palabras de activación",
                 "hash": "Hash"
             }
         },
@@ -393,10 +400,19 @@
             "copied": "Ruta de configuración copiada al portapapeles: {{path}}",
             "clipboardFallback": "Ruta de configuración: {{path}}"
         },
+        "comfyuiNodes": {
+            "title": "Configuración de nodos de ComfyUI",
+            "description": "La configuración relacionada con los nodos está disponible en la configuración de ComfyUI.",
+            "openButton": "Abrir la configuración de ComfyUI",
+            "modelNameDisplayLink": "Las etiquetas de los nodos se configuran por separado en la configuración de nodos de ComfyUI",
+            "openSucceeded": "Configuración de ComfyUI abierta.",
+            "openFailed": "No se pudo abrir la configuración de ComfyUI. Abre ComfyUI primero."
+        },
         "sections": {
             "contentFiltering": "Filtrado de contenido",
             "downloads": "Descargas",
             "videoSettings": "Configuración de video",
+            "cardPreview": "Vista previa de tarjeta",
             "layoutSettings": "Configuración de diseño",
             "licenseIcons": "Iconos de licencia",
             "misc": "Varios",
@@ -418,9 +434,33 @@
         "nav": {
             "general": "General",
             "interface": "Interfaz",
+            "comfyuiNodes": "Nodos de ComfyUI",
             "library": "Biblioteca",
             "organization": "Organización",
+            "about": "Acerca de",
             "modelPaths": "Rutas de modelos"
+        },
+        "about": {
+            "environmentTitle": "Entorno",
+            "environmentDescription": "Versiones utilizadas por LoRA Manager y ComfyUI.",
+            "copy": "Copiar",
+            "appVersion": "LoRA Manager",
+            "comfyuiVersion": "ComfyUI",
+            "frontendVersion": "Frontend de ComfyUI",
+            "pythonVersion": "Python",
+            "os": "Sistema operativo",
+            "browser": "Navegador",
+            "hint": "Incluye esta información al informar de un problema.",
+            "unavailable": "No disponible",
+            "copySuccess": "Información del entorno copiada",
+            "copyFailed": "Error al copiar la información del entorno",
+            "linksTitle": "Soporte y enlaces",
+            "links": {
+                "reportIssue": "Informar de un problema",
+                "wiki": "Wiki de documentación",
+                "github": "Repositorio de GitHub",
+                "discord": "Unirse a Discord"
+            }
         },
         "search": {
             "placeholder": "Buscar ajustes...",
@@ -448,6 +488,12 @@
         "videoSettings": {
             "autoplayOnHover": "Reproducir videos automáticamente al pasar el ratón",
             "autoplayOnHoverHelp": "Solo reproducir vistas previas de video al pasar el ratón sobre ellas"
+        },
+        "cardPreview": {
+            "cycleOnHover": "Cambiar imágenes de ejemplo al pasar el ratón",
+            "cycleOnHoverHelp": "Al pasar el ratón sobre la imagen de vista previa de una tarjeta, sus imágenes de ejemplo se muestran una tras otra. Pasar el ratón sobre el encabezado o el pie de la tarjeta no inicia el ciclo, por lo que los botones de acción y los tooltips siguen utilizables. La imagen de vista previa seleccionada no cambia. Las vistas previas de video no se ven afectadas.",
+            "cycleInterval": "Intervalo de cambio",
+            "cycleIntervalHelp": "Tiempo entre cada cambio de imagen de ejemplo mientras se pasa el ratón sobre una tarjeta."
         },
         "autoOrganizeExclusions": {
             "label": "Exclusiones de auto-organización",
@@ -621,10 +667,6 @@
             "cardBlurAmountHelp": "Ajuste la intensidad de desenfoque de las superposiciones del encabezado y pie de página en las tarjetas de modelos y recetas (0 = sin desenfoque, 20 = desenfoque máximo)."
         },
         "folderSettings": {
-            "activeLibrary": "Biblioteca activa",
-            "activeLibraryHelp": "Alterna entre las bibliotecas configuradas para actualizar las carpetas predeterminadas. Cambiar la selección recarga la página.",
-            "loadingLibraries": "Cargando bibliotecas...",
-            "noLibraries": "No hay bibliotecas configuradas",
             "defaultLoraRoot": "Raíz de LoRA",
             "defaultLoraRootHelp": "Establecer el directorio raíz predeterminado de LoRA para descargas, importaciones y movimientos",
             "defaultCheckpointRoot": "Raíz de checkpoint",
@@ -645,6 +687,16 @@
             "defaultControlnetRootHelp": "Establecer el directorio raíz predeterminado de ControlNet para descargas, importaciones y movimientos",
             "enableOtherModels": "Gestión de otros modelos",
             "enableOtherModelsHelp": "Cuando está desactivado, las carpetas VAE / Upscaler / Text Encoder / CLIP Vision / ControlNet no se escanean, la página Otros modelos permanece desactivada y estos tipos de modelos no se pueden descargar.",
+            "enableWorkflows": "Gestión de workflows",
+            "enableWorkflowsHelp": "Cuando está desactivado, la carpeta de la biblioteca de workflows no se escanea, la página Workflows permanece desactivada y los recursos Workflow de CivitAI no se pueden vincular ni descargar.",
+            "enableWildcards": "Gestión de recursos de comodines",
+            "enableWildcardsHelp": "Cuando está desactivado, no se escanea la carpeta de la biblioteca de comodines y la página Comodines permanece desactivada. Los comodines manuales existentes y los recursos activados siguen funcionando.",
+            "wildcardFolder": "Carpeta de biblioteca de comodines",
+            "wildcardFolderHelp": "La única carpeta que se escanea en busca de recursos comodín de Civitai y locales. La gestiona únicamente LoRA Manager, tanto en modo plugin como en modo independiente.",
+            "wildcardFolderPlaceholder": "/path/to/wildcards-library",
+            "workflowFolder": "Carpeta de la biblioteca de workflows",
+            "workflowFolderHelp": "La única carpeta que se escanea en busca de archivos JSON de workflow de ComfyUI. Gestionada solo por LoRA Manager (no se comparte con ComfyUI); los cambios se aplican de inmediato.",
+            "workflowFolderPlaceholder": "/path/to/workflows",
             "otherSubTypes": "Tipos de modelos gestionados",
             "otherSubTypesHelp": "Elige qué categorías de otros modelos se escanean y se muestran en la página Otros modelos.",
             "subTypeVae": "VAE",
@@ -656,7 +708,11 @@
             "recipesPathHelp": "Directorio personalizado opcional para las recetas guardadas. Déjalo vacío para usar la carpeta recipes del primer directorio raíz de LoRA.",
             "recipesPathPlaceholder": "/path/to/recipes",
             "recipesPathMigrating": "Migrando el almacenamiento de recetas...",
-            "noDefault": "Sin predeterminado"
+            "noDefault": "Sin predeterminado",
+            "activeLibrary": "Biblioteca activa",
+            "activeLibraryHelp": "Alterna entre las bibliotecas configuradas para actualizar las carpetas predeterminadas. Cambiar la selección recarga la página.",
+            "loadingLibraries": "Cargando bibliotecas...",
+            "noLibraries": "No hay bibliotecas configuradas"
         },
         "extraFolderPaths": {
             "title": "Rutas de carpetas adicionales",
@@ -708,7 +764,16 @@
             "pathPlaceholder": "Introducir ruta...",
             "go": "Ir",
             "emptyFolder": "No hay subcarpetas",
-            "loadError": "Error al cargar el directorio"
+            "loadError": "Error al cargar el directorio",
+            "newFolder": "Nueva carpeta",
+            "newFolderPlaceholder": "Nombre de la carpeta",
+            "create": "Crear",
+            "cancel": "Cancelar",
+            "createError": "Error al crear la carpeta",
+            "nameRequired": "Introduce un nombre de carpeta",
+            "nameInvalid": "El nombre de la carpeta contiene caracteres no válidos",
+            "alreadyExists": "Ya existe una carpeta con ese nombre",
+            "permissionDenied": "Permiso denegado"
         },
         "pathValidation": {
             "valid": "La ruta es válida",
@@ -720,6 +785,13 @@
         "priorityTags": {
             "title": "Etiquetas prioritarias",
             "description": "Personaliza el orden de prioridad de etiquetas para cada tipo de modelo (p. ej., character, concept, style(toon|toon_style))",
+            "unsortedFallback": {
+                "label": "Agrupar en una sola carpeta los modelos sin etiqueta prioritaria",
+                "help": "Los modelos cuyas etiquetas no coinciden con ninguna etiqueta prioritaria se guardan en una sola carpeta en lugar de una carpeta creada a partir de {first_tag}. Los modelos sin etiquetas no se ven afectados. Desactivado por defecto; las carpetas existentes no cambian hasta que se vuelva a organizar un modelo.",
+                "folderLabel": "Nombre de la carpeta",
+                "folderHelp": "Se usa en lugar de {first_tag} cuando no coincide ninguna etiqueta prioritaria. Con la plantilla predeterminada {base_model}/{first_tag}, el resultado es {base_model}/<nombre de la carpeta>. Déjalo vacío para mantener el comportamiento actual.",
+                "folderPlaceholder": "unsorted"
+            },
             "placeholder": "character, concept, style(toon|toon_style)",
             "helpLinkLabel": "Abrir ayuda de etiquetas prioritarias",
             "modelTypes": {
@@ -753,10 +825,12 @@
                 "customTemplate": "Plantilla personalizada"
             },
             "customTemplatePlaceholder": "Introduce plantilla personalizada (ej., {base_model}/{author}/{first_tag})",
+            "workflowHint": "Se aplica a las descargas de workflows y a la organización automática en la página Workflows.",
             "modelTypes": {
                 "lora": "LoRA",
                 "checkpoint": "Checkpoint",
-                "embedding": "Embedding"
+                "embedding": "Embedding",
+                "workflow": "Workflow"
             },
             "baseModelPathMappings": "Mapeos de rutas de modelo base",
             "baseModelPathMappingsHelp": "Personalizar nombres de carpetas para modelos base específicos (ej., \"Flux.1 D\" → \"flux\")",
@@ -970,6 +1044,9 @@
                 "date": "Fecha de adición",
                 "dateDesc": "Más reciente",
                 "dateAsc": "Más antiguo",
+                "published": "Fecha de publicación",
+                "publishedDesc": "Más reciente",
+                "publishedAsc": "Más antiguo",
                 "size": "Tamaño de archivo",
                 "sizeDesc": "Mayor",
                 "sizeAsc": "Menor",
@@ -1038,6 +1115,11 @@
             "checkUpdates": "Comprobar actualizaciones para la selección",
             "moveAll": "Mover todos a carpeta",
             "autoOrganize": "Auto-organizar seleccionados",
+            "applyFilenameTemplate": "Aplicar la plantilla de nombres de archivo a la selección",
+            "filenameTemplateScope": {
+                "selected": "la selección",
+                "folder": "esta carpeta"
+            },
             "skipMetadataRefresh": "Omitir actualización de metadatos para seleccionados",
             "resumeMetadataRefresh": "Reanudar actualización de metadatos para seleccionados",
             "setFavorite": "Marcar como favorito",
@@ -1082,6 +1164,7 @@
         "contextMenu": {
             "refreshMetadata": "Actualizar datos de CivitAI",
             "checkUpdates": "Comprobar actualizaciones",
+            "editPrecision": "Editar precisión",
             "linkModel": "Vincular modelo",
             "linkCivitai": "Re-vincular a CivitAI",
             "linkModelSource": "Vincular a una fuente de modelo",
@@ -1090,6 +1173,7 @@
             "copyRecipeSyntax": "Copiar sintaxis de receta",
             "sendToWorkflowAppend": "Enviar al workflow (Añadir)",
             "sendToWorkflowReplace": "Enviar al workflow (Reemplazar)",
+            "sendImageToWorkflow": "Enviar imagen al flujo de trabajo",
             "openExamples": "Abrir carpeta de ejemplos",
             "downloadExamples": "Descargar imágenes de ejemplo",
             "downloadMissingExamples": "Descargar faltantes",
@@ -1114,11 +1198,25 @@
     "recipes": {
         "title": "Recetas de LoRA",
         "filter": {
+            "title": "Filtrar recetas",
             "countTitle": "{name} — {count} recetas"
+        },
+        "bulk": {
+            "noSelection": "No hay recetas seleccionadas"
+        },
+        "move": {
+            "failed": "Error al mover receta(s): {message}"
+        },
+        "deleteModal": {
+            "message": "¿Estás seguro de que quieres eliminar esta receta?",
+            "note": "Eliminar esta receta no afectará a los archivos LoRA utilizados en ella.",
+            "deleting": "Eliminando..."
         },
         "actions": {
             "sendCheckpoint": "Enviar a ComfyUI",
             "sendRecipe": "Enviar a ComfyUI",
+            "sendRecipeModes": "Enviar receta al workflow (clic: añadir, Mayús+clic: reemplazar)",
+            "shareRecipe": "Compartir receta",
             "copyRecipeSyntax": "Copiar sintaxis de receta",
             "deleteRecipeWithShortcut": "Eliminar receta (Del)"
         },
@@ -1208,6 +1306,8 @@
             },
             "download": "Descargar",
             "downloadLoraTooltip": "Descargar este LoRA",
+            "sendLoraTooltip": "Enviar este LoRA a ComfyUI",
+            "copyLoraSyntaxTooltip": "Copiar sintaxis de este LoRA",
             "preparingDownload": "Preparando descarga...",
             "reconnect": "Reconectar",
             "reconnectTooltip": "Reconectar con un LoRA local",
@@ -1332,15 +1432,15 @@
             "finding": "Buscando recetas duplicadas...",
             "found": "Se encontraron {count} grupos de duplicados",
             "noGroups": "No se encontraron grupos de duplicados con el criterio de coincidencia actual",
-            "keepLatest": "Mantener versiones más recientes",
-            "deleteSelected": "Eliminar seleccionados",
             "includePromptLabel": "Incluir prompt en la coincidencia",
             "basis": {
                 "loraCombo": "Coincidencia por: combinación de LoRA",
                 "loraComboAndPrompt": "Coincidencia por: combinación de LoRA + prompt",
                 "hintLoraCombo": "Se agrupan las recetas con los mismos LoRAs y las mismas intensidades.",
                 "hintPromptIncluded": "Las recetas solo se agrupan cuando usan los mismos LoRAs con intensidades idénticas Y tienen el mismo prompt."
-            }
+            },
+            "keepLatest": "Mantener versiones más recientes",
+            "deleteSelected": "Eliminar seleccionados"
         },
         "contextMenu": {
             "copyRecipe": {
@@ -1350,6 +1450,9 @@
             "sendRecipe": {
                 "missingId": "No se puede enviar la receta: Falta ID de receta",
                 "failed": "Error al enviar receta al workflow"
+            },
+            "sendImage": {
+                "missingImage": "No se puede enviar la imagen: esta receta no tiene imagen de vista previa"
             },
             "viewLoras": {
                 "missingId": "No se pueden ver LoRAs: Falta ID de receta",
@@ -1474,6 +1577,170 @@
             "openSettingsFolder": "Abrir carpeta de ajustes"
         }
     },
+    "wildcards": {
+        "title": "Comodines",
+        "loading": "Cargando recursos de comodines...",
+        "filter": {
+            "title": "Filtrar comodines"
+        },
+        "search": {
+            "resourceName": "Nombre del recurso",
+            "wildcardKeys": "Claves de comodines"
+        },
+        "bulk": {
+            "noSelection": "No hay comodines seleccionados",
+            "activationSection": "Activación",
+            "activateAll": "Activar seleccionados",
+            "deactivateAll": "Desactivar seleccionados",
+            "updating": "Actualizando {count} recursos de comodines...",
+            "activated": "Se activaron {count} recursos de comodines.",
+            "deactivated": "Se desactivaron {count} recursos de comodines.",
+            "partial": "Se actualizaron {succeeded} recursos; {failed} fallaron. {message}",
+            "failed": "Error al actualizar la activación de comodines: {message}"
+        },
+        "modals": {
+            "bulkDelete": {
+                "title": "Eliminar comodines",
+                "message": "¿Seguro que quieres eliminar los {count} comodines seleccionados?",
+                "countMessage": "comodines se eliminarán permanentemente."
+            }
+        },
+        "standaloneNotice": "El modo independiente permite gestionar la biblioteca y el estado de activación. El autocompletado de comodines y la expansión en tiempo de ejecución solo están disponibles en el modo plugin de ComfyUI.",
+        "disabled": {
+            "title": "La gestión de recursos de comodines está desactivada",
+            "description": "Descarga paquetes de comodines de Civitai, importa archivos locales, revisa su contenido y elige exactamente qué claves de comodín están disponibles para ComfyUI.",
+            "enableButton": "Activar gestión de comodines",
+            "hint": "Los archivos que ya están en la carpeta manual de comodines siguen funcionando aunque la gestión de recursos esté desactivada.",
+            "enableFailed": "No se pudo activar la gestión de comodines: {message}"
+        },
+        "noPaths": {
+            "title": "No hay carpeta de biblioteca de comodines configurada",
+            "description": "Elige una carpeta para los recursos de comodines descargados e importados en Configuración > Biblioteca.",
+            "openSettings": "Abrir configuración"
+        },
+        "card": {
+            "keys": "{count} claves"
+        },
+        "actions": {
+            "details": "Detalles",
+            "activate": "Activar",
+            "activateWithOptions": "Activar...",
+            "deactivate": "Desactivar"
+        },
+        "details": {
+            "keys": "Claves de comodines",
+            "filterKeys": "Filtrar claves",
+            "expand": "Expandir",
+            "collapse": "Contraer",
+            "values": "Valores",
+            "valueCount": "{count} valores",
+            "selectKey": "Selecciona una clave para previsualizar sus valores.",
+            "loading": "Cargando valores...",
+            "noValues": "Esta clave no tiene valores.",
+            "loadFailed": "No se pudieron cargar los valores.",
+            "noMatches": "Ninguna clave de comodín coincide con este filtro.",
+            "empty": "No hay claves de comodín analizadas en este recurso.",
+            "renderLimit": "Mostrando {shown} de {total} claves. Ajusta el filtro para acotar los resultados.",
+            "copyKey": "Copiar referencia de comodín",
+            "copied": "Referencia de comodín copiada",
+            "unreferenceableKey": "No se puede referenciar: {reason}"
+        },
+        "activation": {
+            "settingsTitle": "Ajustes de activación",
+            "settingsDescription": "Configura las claves que usa ComfyUI. Los archivos de origen no se modifican.",
+            "keyPrefix": "Prefijo de clave (opcional)",
+            "namespacePlaceholder": "p. ej. characters/fantasy",
+            "keyPrefixHelp": "Se añade a cada clave de comodín cuando está activa. Déjalo vacío para conservar las claves originales.",
+            "keyLabel": "Clave de comodín",
+            "aliasHelp": "Cambia la clave que usa ComfyUI sin modificar el archivo descargado.",
+            "referencePreview": "Vista previa de la referencia",
+            "save": "Guardar ajustes",
+            "saveActivate": "Guardar y activar",
+            "failed": "No se pudieron actualizar los ajustes de activación."
+        },
+        "messages": {
+            "activated": "Recurso activado.",
+            "settingsSaved": "Ajustes de activación guardados.",
+            "deactivated": "Recurso desactivado.",
+            "unreferenceableKeys": "Algunas claves ({count}) no se pueden referenciar con la sintaxis __key__."
+        }
+    },
+    "workflows": {
+        "title": "Workflows",
+        "itemLabel": "Workflow",
+        "filter": {
+            "title": "Filtrar workflows"
+        },
+        "bulk": {
+            "noSelection": "No hay workflows seleccionados"
+        },
+        "contextMenu": {
+            "sendToComfy": "Abrir en ComfyUI",
+            "updateFromComfy": "Actualizar desde ComfyUI",
+            "copyWorkflow": "Copiar workflow",
+            "restoreDownloaded": "Restaurar versión descargada",
+            "moveWorkflow": "Mover workflow a carpeta",
+            "deleteWorkflow": "Eliminar workflow"
+        },
+        "modals": {
+            "delete": {
+                "title": "Eliminar workflow",
+                "message": "¿Estás seguro de que quieres eliminar este workflow y todos los archivos asociados?",
+                "failed": "Error al eliminar el workflow: {message}"
+            },
+            "move": {
+                "title": "Mover workflow",
+                "bulkTitle": "Mover {count} workflows",
+                "selectRoot": "Seleccionar raíz del workflow:",
+                "targetHint": "Selecciona un directorio raíz de workflows",
+                "noRoots": "No se encontró ninguna raíz de workflows",
+                "failed": "Error al mover workflow(s): {message}"
+            },
+            "bulkDelete": {
+                "title": "Eliminar múltiples workflows",
+                "message": "¿Estás seguro de que quieres eliminar todos los workflows seleccionados y sus archivos asociados?",
+                "countMessage": "workflows serán eliminados permanentemente."
+            }
+        },
+        "relink": {
+            "success": "Workflow re-vinculado exitosamente a CivitAI",
+            "civArchiveSuccess": "Workflow re-vinculado exitosamente mediante CivitArchive"
+        },
+        "sendToComfy": {
+            "success": "Workflow enviado a ComfyUI",
+            "failed": "Error al enviar el workflow: {message}"
+        },
+        "restoreDownloaded": {
+            "title": "¿Restaurar versión descargada?",
+            "message": "Esto descarta los cambios locales y restaura el workflow a su versión descargada.",
+            "confirmButton": "Restaurar",
+            "restoring": "Restaurando el workflow...",
+            "success": "Workflow restaurado a su versión descargada",
+            "failed": "Error al restaurar el workflow: {message}"
+        },
+        "updateFromComfy": {
+            "success": "Workflow actualizado desde ComfyUI",
+            "noChanges": "No hay cambios en ComfyUI que escribir de vuelta",
+            "cancelled": "Actualización cancelada",
+            "failed": "Error al actualizar desde ComfyUI: {message}"
+        },
+        "copyWorkflow": {
+            "failed": "Error al copiar el workflow: {message}"
+        },
+        "disabled": {
+            "title": "La gestión de workflows está desactivada",
+            "description": "Actívala para escanear y gestionar archivos de workflow de ComfyUI, conservar sus metadatos y vistas previas de CivitAI y enviarlos al grafo de ComfyUI en ejecución.",
+            "enableButton": "Activar workflows",
+            "hint": "Puedes desactivar esta función más adelante en Configuración > Biblioteca.",
+            "enableFailed": "No se pudieron activar los workflows"
+        },
+        "noPaths": {
+            "title": "No hay carpeta de workflows configurada",
+            "description": "La gestión de workflows está activada, pero no hay ninguna carpeta de workflows configurada. Define la carpeta de workflows en Configuración → Biblioteca y recarga esta página.",
+            "hint": "La carpeta de la biblioteca de workflows es independiente de la lista de workflows integrada en ComfyUI.",
+            "openSettings": "Abrir configuración"
+        }
+    },
     "sidebar": {
         "modelRoot": "Raíz",
         "collapseAll": "Colapsar todas las carpetas",
@@ -1587,6 +1854,11 @@
         "scanFolder": "Escanear esta carpeta",
         "scanFolderResult": {
             "missing": "Esta carpeta ya no existe en el disco. Actualiza la barra lateral e inténtalo de nuevo."
+        },
+        "applyFilenameTemplate": "Aplicar la plantilla de nombres de archivo a esta carpeta",
+        "applyFilenameTemplateResult": {
+            "missing": "Esta carpeta ya no existe en el disco. Actualiza la barra lateral e inténtalo de nuevo.",
+            "unsupported": "Las plantillas de nombres de archivo no están disponibles en esta página."
         },
         "switchToListView": "Cambiar a vista de lista",
         "switchToTreeView": "Cambiar a vista de árbol",
@@ -1705,6 +1977,54 @@
         }
     },
     "modals": {
+        "autoOrganizePreview": {
+            "title": "Vista previa de la auto-organización",
+            "scopeSelected": "Modelos seleccionados",
+            "scopeAll": "Todos los modelos",
+            "scope": "Alcance: {scope} · {count} modelos",
+            "previewNotice": "Solo vista previa. No se ha movido ningún archivo ni se ha limpiado ningún directorio.",
+            "emptyPreview": "No hay modelos disponibles para esta vista previa.",
+            "alreadyOrganized": "Todos los modelos ya están en la ubicación correcta.",
+            "loadingTitle": "Calculando la vista previa...",
+            "loadingMessage": "No se está modificando ningún archivo.",
+            "previewFailed": "Error en la vista previa",
+            "retry": "Reintentar",
+            "statWillMove": "Por mover",
+            "statSkipped": "Omitidos",
+            "statIssues": "Problemas",
+            "issuesWarning": "Se espera que {count} modelo(s) fallen; el resto de los modelos se procesarán igualmente.",
+            "detailsLabel": "Detalles de la vista previa",
+            "movesTab": "Movimientos ({count})",
+            "skippedTab": "Omitidos ({count})",
+            "issuesTab": "Problemas ({count})",
+            "searchPlaceholder": "Buscar modelo o ruta...",
+            "from": "De",
+            "to": "A",
+            "location": "Ubicación",
+            "organizingWith": "Organizando con:",
+            "flatStructureRule": "Estructura plana (raíz de la biblioteca)",
+            "emptyMoves": "No hay modelos que mover.",
+            "emptySkipped": "No se omitirá ningún modelo.",
+            "emptyIssues": "No hay problemas que revisar.",
+            "emptySearch": "Ningún resultado coincide con tu búsqueda.",
+            "replanNote": "La ejecución se vuelve a calcular a partir del estado más reciente de la biblioteca, por lo que los resultados reales pueden diferir de esta vista previa.",
+            "copyReport": "Copiar informe",
+            "refresh": "Actualizar vista previa",
+            "apply": "Organizar ({count})",
+            "noMoves": "No hay movimientos que aplicar",
+            "pageStatus": "{from}–{to} de {total}",
+            "reasons": {
+                "already_organized": "Ya organizado",
+                "no_file_path": "Sin ruta de archivo",
+                "outside_roots": "Fuera de las raíces de la biblioteca",
+                "missing_metadata": "Faltan metadatos",
+                "path_too_long": "Ruta de destino demasiado larga",
+                "target_exists": "El destino ya existe",
+                "planned_collision": "Colisión de movimientos previstos",
+                "move_failed": "Error al mover",
+                "error": "Error"
+            }
+        },
         "exclude": {
             "confirm": "Excluir"
         },
@@ -1756,6 +2076,8 @@
             "errors": {
                 "invalidUrl": "Formato de URL de modelo inválido",
                 "noVersions": "No hay versiones disponibles para este modelo",
+                "linkedFileNotFound": "No se encontró el archivo {fileId} en la versión de modelo solicitada.",
+                "linkedFileNotWeightFile": "El archivo {fileId} no es un archivo de modelo descargable.",
                 "mixedSources": "No se pueden mezclar URL de CivitAI y Hugging Face / ModelScope en el mismo lote.",
                 "noModelFiles": "No se encontraron archivos de modelo en este repositorio."
             },
@@ -1808,15 +2130,12 @@
             "title": "Excluir modelo",
             "message": "¿Estás seguro de que quieres excluir este modelo? Los modelos excluidos no aparecerán en búsquedas o listas de modelos."
         },
-        "deleteDuplicateRecipes": {
-            "title": "Eliminar recetas duplicadas",
-            "message": "¿Estás seguro de que quieres eliminar las recetas duplicadas seleccionadas?",
-            "countMessage": "recetas serán eliminadas permanentemente."
-        },
-        "deleteDuplicateModels": {
-            "title": "Eliminar modelos duplicados",
-            "message": "¿Estás seguro de que quieres eliminar los modelos duplicados seleccionados?",
-            "countMessage": "modelos serán eliminados permanentemente."
+        "deleteDuplicates": {
+            "title": "Eliminar los duplicados seleccionados",
+            "message": "¿Estás seguro de que quieres eliminar los duplicados seleccionados?",
+            "countMessage": "elementos se eliminarán. Se ofrecerá una acción «Deshacer» cuando la recuperación esté disponible.",
+            "emptyGroupsWarning": "Esto eliminará todos los elementos de {count} grupo(s) de duplicados. No se conservará ninguna copia en esos grupos.",
+            "emptyGroupsConfirm": "Entiendo que no se conservará ninguna copia en estos grupos."
         },
         "clearCache": {
             "title": "Limpiar archivos de caché",
@@ -1845,6 +2164,16 @@
         "filenameTemplateConfirm": {
             "titleApply": "¿Aplicar la plantilla de nombres de archivo a la biblioteca?",
             "titleRevert": "¿Restaurar los nombres de archivo originales?",
+            "titleApplySelected": "¿Renombrar los archivos seleccionados?",
+            "titleApplyFolder": "¿Renombrar los archivos de esta carpeta?",
+            "titleRevertSelected": "¿Restaurar los nombres de archivo originales de la selección?",
+            "titleRevertFolder": "¿Restaurar los nombres de archivo originales en esta carpeta?",
+            "messageApplySelected": "De los {total} archivos seleccionados, {success} se renombrarán según la plantilla de nombres de archivo. {skipped} ya coinciden o se omiten; {failures} no se pueden renombrar. Esto cambia la ruta relativa que ve ComfyUI; cada modelo conserva su nombre de archivo original en los metadatos.",
+            "messageApplyFolder": "De los {total} archivos de esta carpeta (y sus subcarpetas), {success} se renombrarán según la plantilla de nombres de archivo. {skipped} ya coinciden o se omiten; {failures} no se pueden renombrar. Esto cambia la ruta relativa que ve ComfyUI; cada modelo conserva su nombre de archivo original en los metadatos.",
+            "messageRevertSelected": "No hay una plantilla de nombres de archivo configurada, así que se restaurarán los nombres originales registrados. De los {total} archivos seleccionados, {success} recuperarán su nombre original; {skipped} no tienen original registrado o ya coinciden; {failures} no se pueden renombrar.",
+            "messageRevertFolder": "No hay una plantilla de nombres de archivo configurada, así que se restaurarán los nombres originales registrados. De los {total} archivos de esta carpeta (y sus subcarpetas), {success} recuperarán su nombre original; {skipped} no tienen original registrado o ya coinciden; {failures} no se pueden renombrar.",
+            "renameCountButton": "Renombrar {count} archivos",
+            "restoreCountButton": "Restaurar {count} nombres de archivo",
             "revertButton": "Restaurar nombres de archivo originales"
         },
         "sidecarMigrationConfirm": {
@@ -1993,6 +2322,7 @@
                 "editFileName": "Editar nombre de archivo",
                 "editBaseModel": "Editar modelo base",
                 "editVersionName": "Editar nombre de versión",
+                "editPrecision": "Editar precisión",
                 "viewOnCivitai": "Ver en CivitAI",
                 "viewOnCivitaiText": "Ver en CivitAI",
                 "viewOnHuggingFace": "Ver en Hugging Face",
@@ -2003,6 +2333,8 @@
                 "sendToWorkflow": "Enviar a ComfyUI",
                 "sendToWorkflowText": "Enviar a ComfyUI",
                 "copyHash": "Copiar hash",
+                "calculateHash": "Calcular hash",
+                "retryHash": "Reintentar",
                 "copyCivitaiId": "Copiar ID de Civitai",
                 "civitaiIdCopied": "ID de Civitai copiado al portapapeles",
                 "deleteModelWithShortcut": "Eliminar modelo (Del)"
@@ -2028,7 +2360,14 @@
                 "location": "Ubicación",
                 "baseModel": "Modelo base",
                 "size": "Tamaño",
+                "precision": "Precisión",
+                "precisionAuto": "Auto",
+                "precisionManualHint": "Definido manualmente — volver a vincular o escanear de nuevo no lo cambiará",
                 "hashes": "Hashes",
+                "hashPending": "Aún no calculado",
+                "hashCalculating": "Calculando...",
+                "hashFailed": "Error de cálculo",
+                "hashPendingHint": "Este hash SHA256 aún no se ha calculado. En los modelos grandes el hash se calcula a demanda para que el escaneo siga siendo rápido.",
                 "civitaiModelId": "ID del modelo",
                 "civitaiVersionId": "ID de versión",
                 "unknown": "Desconocido",
@@ -2039,7 +2378,35 @@
                 "aboutThisVersion": "Acerca de esta versión",
                 "baseModelSearchPlaceholder": "Buscar modelo base...",
                 "baseModelSuggested": "Sugerido",
-                "baseModelNoMatch": "No hay modelos base que coincidan"
+                "baseModelNoMatch": "No hay modelos base que coincidan",
+                "creator": "Creador",
+                "creatorAdd": "Añadir creador",
+                "creatorEdit": "Editar creador",
+                "creatorSearchPlaceholder": "Buscar creadores o escribir un nombre nuevo...",
+                "creatorLibraryHeader": "Creadores de tu biblioteca",
+                "creatorMatchingHeader": "Creadores coincidentes",
+                "creatorLibraryCount": "{count} en la biblioteca",
+                "creatorCurrent": "Actual: {name}",
+                "creatorCreate": "Crear «{name}»",
+                "creatorCreateAnnounce": "Pulsa Intro para crear {name}.",
+                "creatorNew": "Nuevo creador",
+                "creatorNoMatch": "Ningún creador existente coincide con «{name}»",
+                "creatorEmptyLibrary": "Aún no hay creadores en tu biblioteca. Escribe un nombre para añadir el primero.",
+                "creatorModelCount": "{count} modelos",
+                "creatorModelCountOne": "{count} modelo",
+                "creatorMatchCount": "{count} coincidencias",
+                "creatorMatchCountOne": "{count} coincidencia",
+                "creatorShowing": "Mostrando {shown} de {total} — sigue escribiendo para filtrar",
+                "creatorRemove": "Eliminar creador",
+                "creatorManual": "Manual",
+                "creatorManualHint": "Añadido manualmente. La actualización de metadatos no lo sobrescribirá.",
+                "creatorSaved": "Creador actualizado",
+                "creatorRemoved": "Creador eliminado",
+                "creatorSaveFailed": "No se pudo actualizar el creador. Inténtalo de nuevo.",
+                "creatorLoadFailed": "No se pudieron cargar los creadores. Aún puedes escribir un nombre nuevo.",
+                "creatorTooLong": "El nombre del creador es demasiado largo (máx. 64 caracteres)",
+                "creatorLoading": "Cargando creadores...",
+                "creatorKeyboardHint": "↑↓ navegar · ↵ seleccionar · esc cancelar"
             },
             "notes": {
                 "saved": "Notas guardadas exitosamente",
@@ -2064,7 +2431,7 @@
                 "updated": "Parámetro preajustado actualizado"
             },
             "triggerWords": {
-                "label": "Palabras clave",
+                "label": "Palabras de activación",
                 "noTriggerWordsNeeded": "No se necesita palabra de activación",
                 "edit": "Editar palabras de activación",
                 "cancel": "Cancelar edición",
@@ -2088,6 +2455,7 @@
             "description": {
                 "noDescription": "No hay descripción del modelo disponible",
                 "failedToLoad": "Error al cargar la descripción del modelo",
+                "offline": "La descripción se guarda junto con el archivo de modelo, que está en un disco sin conexión. Vuelve a conectar el disco para leerla.",
                 "editTitle": "Editar descripción del modelo",
                 "validation": {
                     "cannotBeEmpty": "La descripción no puede estar vacía"
@@ -2120,6 +2488,10 @@
                 "noReLicense": "Se requieren mismos permisos",
                 "restrictionsLabel": "Restricciones de licencia"
             },
+            "notices": {
+                "offline": "El disco que contiene este modelo está sin conexión. Se muestra información en caché — las acciones de archivo y las ediciones no estarán disponibles hasta que se vuelva a conectar.",
+                "partial": "No se pudo leer el archivo de metadatos del modelo. Se muestra información en caché — es posible que la descripción, las imágenes de ejemplo y el avatar del creador no estén disponibles."
+            },
             "loading": {
                 "exampleImages": "Cargando imágenes de ejemplo...",
                 "description": "Cargando descripción del modelo...",
@@ -2151,7 +2523,8 @@
                 "nsfwX": "Contenido clasificación X",
                 "nsfwXxx": "Contenido clasificación XXX",
                 "layoutGallery": "Vista de galería",
-                "layoutList": "Vista de lista"
+                "layoutList": "Vista de lista",
+                "sendImage": "Enviar imagen al flujo de trabajo"
             },
             "versions": {
                 "heading": "Versiones del modelo",
@@ -2255,7 +2628,8 @@
             "copyReport": "Copiar informe",
             "downloadCsv": "Descargar CSV",
             "columnModelName": "Nombre del modelo",
-            "columnError": "Error"
+            "columnError": "Error",
+            "rateLimitedNotice": "Obtención cancelada: se alcanzó el límite de solicitudes del proveedor de metadatos. Vuelve a ejecutar «Obtener metadatos de CivitAI» más tarde para reintentar los modelos restantes."
         },
         "downloadBatchSummary": {
             "title": "Resumen de descarga por lotes",
@@ -2271,6 +2645,16 @@
             "close": "Cerrar",
             "copyReport": "Copiar informe",
             "retryFailed": "Reintentar fallidos ({count})"
+        },
+        "deleteDuplicateRecipes": {
+            "title": "Eliminar recetas duplicadas",
+            "message": "¿Estás seguro de que quieres eliminar las recetas duplicadas seleccionadas?",
+            "countMessage": "recetas serán eliminadas permanentemente."
+        },
+        "deleteDuplicateModels": {
+            "title": "Eliminar modelos duplicados",
+            "message": "¿Estás seguro de que quieres eliminar los modelos duplicados seleccionados?",
+            "countMessage": "modelos serán eliminados permanentemente."
         },
         "linkHuggingFace": {
             "title": "Vincular a HuggingFace",
@@ -2313,6 +2697,10 @@
             "title": "Inicializando el gestor de otros modelos",
             "message": "Escaneando y construyendo la caché de modelos. Esto puede tomar unos minutos..."
         },
+        "workflows": {
+            "title": "Inicializando gestor de workflows",
+            "message": "Escaneando y construyendo caché de workflows. Esto puede tomar unos minutos..."
+        },
         "recipes": {
             "title": "Inicializando gestor de recetas",
             "message": "Cargando y procesando recetas. Esto puede tomar unos minutos..."
@@ -2348,13 +2736,65 @@
                 "description": "Presiona Ctrl+F (Cmd+F en Mac) para buscar rápidamente dentro de tu vista actual.",
                 "alt": "Búsqueda rápida"
             }
+        },
+        "error": {
+            "title": "Error de inicialización",
+            "message": "Se produjo un error al escanear tu biblioteca de modelos.",
+            "retry": "Reintentar"
+        }
+    },
+    "firstRun": {
+        "title": "Bienvenido a LoRA Manager",
+        "description": "Antes de empezar, LoRA Manager necesita escanear tu biblioteca de modelos y generar los archivos sidecar de metadatos. Es un paso único; su duración depende del tamaño de la biblioteca y de la velocidad del disco.",
+        "libraries": {
+            "loras": "LoRAs",
+            "checkpoints": "Checkpoints",
+            "embeddings": "Embeddings",
+            "other": "Otros modelos"
+        },
+        "language": {
+            "label": "Idioma"
+        },
+        "libraryStats": "{count} modelos · {size}",
+        "rootMissing": "Directorio no encontrado",
+        "estimate": "Aproximadamente {count} modelos ({size}) — tiempo de escaneo estimado: ~{minutes} min, según el tamaño de la biblioteca y la velocidad del disco.",
+        "noRoots": {
+            "plugin": "No se encontró ninguna carpeta de modelos accesible. Abre Configuración para configurar los directorios de modelos y recarga esta página.",
+            "standalone": "No se encontró ninguna carpeta de modelos accesible. Edita folder_paths en settings.json y reinicia el servidor."
+        },
+        "sidecar": {
+            "title": "Almacenamiento de metadatos",
+            "alongside": {
+                "label": "Junto a los archivos de modelo (recomendado)",
+                "description": "Los archivos .json de metadatos se guardan junto a cada archivo de modelo, por lo que se mueven junto con el modelo."
+            },
+            "centralized": {
+                "label": "Directorio centralizado",
+                "description": "Los metadatos se guardan en un directorio aparte, manteniendo limpias tus carpetas de modelos.",
+                "pathPlaceholder": "Directorio para el almacenamiento centralizado de metadatos"
+            }
+        },
+        "actions": {
+            "start": "Iniciar escaneo",
+            "defer": "Más tarde"
+        },
+        "errors": {
+            "loadFailed": "Error al cargar la información de la biblioteca.",
+            "pathRequired": "Introduce un directorio de almacenamiento para los metadatos centralizados.",
+            "startFailed": "No se pudo iniciar el escaneo."
         }
     },
     "duplicates": {
         "found": "Se encontraron {count} grupos de duplicados",
+        "deleting": "Eliminando {count} elemento(s) seleccionado(s)...",
+        "keepLatest": "Mantener versiones más recientes",
+        "keepThis": "Mantener este elemento",
+        "keepThisTooltip": "Mantener este elemento y seleccionar los demás duplicados de su grupo para eliminarlos. No se eliminará ningún elemento hasta que lo confirmes.",
+        "noGroups": "No quedan grupos de duplicados",
         "showNotification": "Mostrar notificación de duplicados",
         "deleteSelected": "Eliminar seleccionados",
         "exitMode": "Salir del modo",
+        "exitDuplicates": "Salir de duplicados",
         "help": {
             "identicalHashes": "Hashes idénticos significan archivos de modelo idénticos, incluso si tienen nombres o vistas previas diferentes.",
             "keepOne": "Mantén solo una versión (preferiblemente con mejores metadatos/vistas previas) y elimina de forma segura las otras."
@@ -2389,6 +2829,12 @@
             "embeddingFailed": "Error al añadir el embedding",
             "promptSent": "Prompt enviado al workflow",
             "promptFailed": "Error al enviar el prompt",
+            "imageSourceMissing": "No se proporcionó ninguna fuente de imagen",
+            "noImageTargets": "No hay destinos de imagen compatibles en el flujo de trabajo.\nHaz clic derecho en un nodo Load Image de ComfyUI → Mark as → Send Image Target",
+            "imageSent": "Imagen enviada al flujo de trabajo",
+            "imageSendFailed": "No se pudo enviar la imagen al flujo de trabajo: {message}",
+            "imageSending": "Enviando la imagen al flujo de trabajo...",
+            "imageDownloading": "Descargando la imagen y enviándola al flujo de trabajo...",
             "nodeTypeExcluded": "Tipo de nodo \"{type}\" excluido de los destinos de envío"
         },
         "nodeSelector": {
@@ -2396,8 +2842,10 @@
             "lora": "LoRA",
             "embedding": "Embedding",
             "prompt": "Prompt",
+            "image": "Imagen",
             "replace": "Reemplazar",
             "append": "Añadir",
+            "send": "Enviar",
             "selectTargetNode": "Seleccionar nodo de destino",
             "sendToAll": "Enviar a todos",
             "excludeNodeType": "No volver a sugerir este tipo de nodo"
@@ -2420,12 +2868,21 @@
         "title": "Ayuda y tutoriales",
         "tabs": {
             "gettingStarted": "Comenzando",
-            "updateVlogs": "Vlogs de actualización",
+            "updates": "Actualizaciones",
             "documentation": "Documentación",
-            "shortcuts": "Atajos"
+            "shortcuts": "Atajos",
+            "updateVlogs": "Vlogs de actualización"
         },
         "gettingStarted": {
             "title": "Comenzando con el gestor de LoRA",
+            "stepsTitle": "Primeros pasos",
+            "steps": {
+                "configure": "Configura tus carpetas de modelos y añade una clave API de CivitAI si tienes previsto descargar modelos.",
+                "find": "Encuentra un modelo explorando carpetas o buscando por nombre, etiquetas y palabras de activación.",
+                "send": "Usa «Enviar a ComfyUI» o copia la sintaxis de LoRA en un nodo de LoRA Manager compatible.",
+                "refresh": "Usa Actualizar después de cambiar archivos fuera de LoRA Manager; reconstruye la caché solo si hay inconsistencias."
+            },
+            "readGuide": "Abrir la guía de inicio",
             "replayTutorial": "Repetir tutorial"
         },
         "shortcuts": {
@@ -2450,7 +2907,6 @@
                 "closeModal": "Cerrar modal / panel",
                 "openShortcuts": "Abrir este panel de atajos",
                 "refresh": "Actualizar la lista de modelos",
-                "fetchMetadata": "Obtener metadatos de CivitAI (solo páginas de modelos)",
                 "downloadModel": "Descargar un modelo (solo páginas de modelos)",
                 "toggleBulkMode": "Activar/desactivar el modo por lotes",
                 "selectAll": "Seleccionar todos los modelos visibles",
@@ -2465,21 +2921,36 @@
                 "deleteEntry": "Eliminar",
                 "cycleMedia": "Cambiar de medio ([ / ] en la galería de ejemplos)",
                 "swipeTouch": "Cambiar de medio en dispositivos táctiles",
-                "closeViewer": "Cerrar el visor"
+                "closeViewer": "Cerrar el visor",
+                "fetchMetadata": "Obtener metadatos de CivitAI (solo páginas de modelos)"
             }
         },
         "updateVlogs": {
             "title": "Últimas actualizaciones",
             "watchOnYouTube": "Ver en YouTube",
             "playlistTitle": "Lista de reproducción de actualizaciones del gestor de LoRA",
-            "playlistDescription": "Ve todos los videos de actualización mostrando las últimas características y mejoras."
+            "playlistDescription": "Ve todos los videos de actualización mostrando las últimas características y mejoras.",
+            "releaseNotes": "Leer las notas de la versión en GitHub"
         },
         "documentation": {
             "title": "Documentación",
-            "general": "General",
+            "startSupport": "Inicio y soporte",
+            "workingWithAssets": "Trabajar con recursos",
+            "integrationConfiguration": "Integración y configuración",
+            "gettingStarted": "Comenzando",
+            "faq": "Preguntas frecuentes",
             "troubleshooting": "Solución de problemas",
-            "modelManagement": "Gestión de modelos",
+            "modelLibrary": "Biblioteca de modelos",
+            "downloadsOrganization": "Descargar y organizar modelos",
             "recipes": "Recetas",
+            "workflowLibrary": "Biblioteca de flujos de trabajo",
+            "comfyuiIntegration": "Integración con ComfyUI",
+            "configuration": "Configuración",
+            "loraSyntax": "Sintaxis de LoRA y nombres de archivo duplicados",
+            "browserExtension": "Extensión LM Civitai",
+            "browseAll": "Explorar toda la documentación",
+            "general": "General",
+            "modelManagement": "Gestión de modelos",
             "settings": "Configuración",
             "extensions": "Extensiones",
             "newBadge": "NUEVO"
@@ -2609,8 +3080,11 @@
             "downloadSkippedByBaseModel": "Descarga omitida porque el modelo base {baseModel} está excluido",
             "autoOrganizeSuccess": "Auto-organización completada exitosamente para {count} {type}",
             "autoOrganizePartialSuccess": "Auto-organización completada con {success} movidos, {failures} fallidos de un total de {total} modelos",
+            "autoOrganizeProgressUnavailable": "Auto-organización completada con {success} movidos, {failures} fallidos de un total de {total} modelos; el progreso en vivo no estuvo disponible",
             "autoOrganizeFailed": "Auto-organización fallida: {error}",
             "filenameTemplateSuccess": "Plantilla de nombres de archivo aplicada exitosamente para {count} {type}",
+            "filenameTemplateScopedSuccess": "{count} archivos renombrados",
+            "filenameTemplateNothingToRename": "No hay archivos que renombrar: los archivos afectados ya coinciden o no tienen un nombre original registrado",
             "filenameTemplatePartialSuccess": "Plantilla de nombres de archivo aplicada con {success} renombrados, {failures} fallidos de un total de {total} modelos",
             "filenameTemplateFailed": "Aplicación de la plantilla de nombres de archivo fallida: {error}",
             "noModelsSelected": "No hay modelos seleccionados"
@@ -2635,6 +3109,8 @@
             "noRecipeId": "No hay ID de receta disponible",
             "sendToWorkflowFailed": "Error al enviar la receta al workflow: {message}",
             "copyFailed": "Error copiando sintaxis de receta: {message}",
+            "copyLoraFailed": "Error copiando sintaxis de LoRA: {message}",
+            "sendLoraFailed": "Error al enviar el LoRA al workflow: {message}",
             "createError": "Error al crear la receta: {message}",
             "createFailed": "Error al crear la receta: {error}",
             "createMissingData": "Faltan datos necesarios para crear la receta",
@@ -2728,6 +3204,8 @@
             "nameUpdateFailed": "Error al actualizar nombre del modelo",
             "baseModelUpdated": "Modelo base actualizado exitosamente",
             "baseModelUpdateFailed": "Error al actualizar modelo base",
+            "precisionUpdated": "Precisión actualizada exitosamente",
+            "precisionUpdateFailed": "Error al actualizar la precisión",
             "baseModelNotSelected": "Por favor selecciona un modelo base",
             "bulkBaseModelUpdating": "Actualizando modelo base para {count} modelo(s)...",
             "bulkBaseModelUpdateSuccess": "Modelo base actualizado exitosamente para {count} modelo(s)",
@@ -2794,12 +3272,12 @@
             "compactModeToggled": "Modo compacto {state}",
             "settingSaveFailed": "Error al guardar configuración: {message}",
             "displayDensitySet": "Densidad de visualización establecida a {density}",
-            "libraryLoadFailed": "No se pudieron cargar las bibliotecas: {message}",
-            "libraryActivateFailed": "No se pudo activar la biblioteca: {message}",
             "languageChangeFailed": "Error al cambiar idioma: {message}",
             "cacheCleared": "Archivos de caché limpiados exitosamente. La caché se reconstruirá en la próxima acción.",
             "cacheClearFailed": "Error al limpiar caché: {error}",
-            "cacheClearError": "Error limpiando caché: {message}"
+            "cacheClearError": "Error limpiando caché: {message}",
+            "libraryLoadFailed": "No se pudieron cargar las bibliotecas: {message}",
+            "libraryActivateFailed": "No se pudo activar la biblioteca: {message}"
         },
         "filters": {
             "applied": "{message}",
@@ -2843,7 +3321,7 @@
             "tooLong": "La palabra de activación no debe exceder 500 palabras",
             "tooMany": "Máximo 100 palabras de activación permitidas",
             "alreadyExists": "Esta palabra de activación ya existe",
-            "updateSuccess": "Palabras clave actualizadas exitosamente",
+            "updateSuccess": "Palabras de activación actualizadas exitosamente",
             "updateFailed": "Error al actualizar palabras de activación",
             "copyFailed": "Error al copiar"
         },
@@ -2870,8 +3348,8 @@
             "deleteError": "Error: {message}",
             "deleteSuccess": "{count} {type} eliminados exitosamente",
             "deleteFailed": "Error al eliminar {type}: {message}",
-            "deletePartialFailed": "[TODO: Translate] Failed to delete {failed} selected {type}: {message}",
-            "cacheUpdateFailed": "[TODO: Translate] The files were deleted but the library cache could not be updated. Run Rebuild Cache to refresh the list."
+            "deletePartialFailed": "Error al eliminar {failed} {type} seleccionados: {message}",
+            "cacheUpdateFailed": "Los archivos se eliminaron, pero no se pudo actualizar la caché de la biblioteca. Ejecuta «Reconstruir caché» para actualizar la lista."
         },
         "controls": {
             "reloadFailed": "Error al recargar {pageType}: {message}",
@@ -2884,7 +3362,7 @@
             "contentRatingFailed": "Error al establecer clasificación de contenido: {message}",
             "relinkSuccess": "Modelo re-vinculado exitosamente a CivitAI",
             "relinkFailed": "Error: {message}",
-            "linkHfSuccess": "Modelo vinculado a HuggingFace exitosamente",
+            "linkHfSuccess": "Modelo vinculado exitosamente a su fuente de modelo",
             "linkHfFailed": "Error: {message}",
             "linkCivArchSuccess": "Modelo re-vinculado exitosamente mediante CivitArchive",
             "fetchMetadataFirst": "Por favor obtén metadatos de CivitAI primero",
@@ -2928,9 +3406,12 @@
             "refreshFailed": "Error al {action} {type}s",
             "metadataRefreshed": "Metadatos actualizados exitosamente",
             "metadataRefreshFailed": "Error al actualizar metadatos: {message}",
+            "hashCalculated": "Hash SHA256 calculado exitosamente",
+            "hashCalculationFailed": "Error al calcular el hash: {message}",
             "metadataUpdateComplete": "Actualización de metadatos completada",
             "operationCancelled": "Operación cancelada por el usuario",
             "operationCancelledPartial": "Operación cancelada. {success} elementos procesados.",
+            "metadataFetchRateLimited": "Obtención de metadatos cancelada por límite de solicitudes — {success} de {total} actualizados, {failed} fallidos, {skipped} omitidos. Vuelve a obtenerlos desde CivitAI más tarde para reintentar el resto.",
             "metadataFetchFailed": "Error al obtener metadatos: {message}",
             "bulkMetadataCompleteAll": "Actualizados exitosamente todos los {count} {type}s",
             "bulkMetadataCompletePartial": "Actualizados {success} de {total} {type}s",
@@ -3061,6 +3542,12 @@
             "content": "Escanea y gestiona archivos VAE, Upscaler, Text Encoder, CLIP Vision y ControlNet, y descárgalos desde CivitAI, todo desde una página dedicada.",
             "enable": "Activar otros modelos",
             "openSettings": "Abrir configuración"
+        },
+        "bulkFetchPrompt": {
+            "title": "Dale vida a tu biblioteca",
+            "content": "Tu primer escaneo encontró {count} modelos sin metadatos. Obtén su información desde CivitAI para conseguir imágenes de vista previa, descripciones y palabras de activación.",
+            "fetch": "Obtener metadatos",
+            "later": "Quizás más tarde"
         },
         "pager": {
             "previous": "Notificación anterior",

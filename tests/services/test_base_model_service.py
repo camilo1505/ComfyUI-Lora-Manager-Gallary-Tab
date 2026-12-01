@@ -12,6 +12,7 @@ from py.services.model_query import (
     SortParams,
 )
 from py.services.model_update_service import ModelUpdateRecord, ModelVersionRecord
+from py.services.model_cache import ModelCache
 from py.utils.models import BaseModelMetadata
 
 
@@ -26,6 +27,21 @@ class StubSettings:
 class DummyService(BaseModelService):
     async def format_response(self, model_data):
         return model_data
+
+
+class StubCacheScanner:
+    def __init__(self, items):
+        self.cache = ModelCache(raw_data=list(items), folders=[])
+        self.backfill_calls = 0
+        self.backfill_done = False
+
+    async def get_cached_data(self):
+        return self.cache
+
+    async def ensure_published_at_backfill(self):
+        if not self.backfill_done:
+            self.backfill_calls += 1
+            self.backfill_done = True
 
 
 class StubRepository(ModelCacheRepository):
@@ -819,6 +835,367 @@ async def test_get_paginated_data_group_by_model_dedup():
 
 
 @pytest.mark.asyncio
+async def test_group_by_model_base_filter_prefers_matching_version():
+    """Issue #1210: with version_grouping=any the grouped card must survive a
+    base-model filter when *any* local version matches, and the matching
+    version must become the card's representative."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778, "baseModel": "MiniMax H3"},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430, "baseModel": "LTXV 2.3"},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "any"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        group_by_model=True,
+        base_models=["LTXV 2.3"],
+    )
+
+    assert response["total"] == 1
+    item = response["items"][0]
+    assert item["base_model"] == "LTXV 2.3"
+    assert item["civitai"]["id"] == 3153430
+    # The card still stands for the whole model, so the badge keeps its count.
+    assert item["version_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_base_filter_drops_group_without_match():
+    """A group with no local version for the filtered base model stays hidden."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "any"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        group_by_model=True,
+        base_models=["SDXL 1.0"],
+    )
+
+    assert response["items"] == []
+    assert response["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_base_filter_same_base_mode_unchanged():
+    """same_base grouping already yields one card per base model: filtering by
+    that base model returns the card with its per-base version count."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "same_base"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        group_by_model=True,
+        base_models=["LTXV 2.3"],
+    )
+
+    assert response["total"] == 1
+    item = response["items"][0]
+    assert item["base_model"] == "LTXV 2.3"
+    assert item["version_count"] == 1
+
+
+@pytest.mark.parametrize("strategy_value", [" Same_Base ", "SAME_BASE", "", None])
+@pytest.mark.asyncio
+async def test_version_grouping_value_is_normalized(strategy_value):
+    """Grouping must interpret the stored strategy like the update-badge scope:
+    trimmed, case-insensitive, falling back to the default for garbage values."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": strategy_value})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        group_by_model=True,
+    )
+
+    assert {item["base_model"] for item in response["items"]} == {
+        "MiniMax H3",
+        "LTXV 2.3",
+    }
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_search_matches_alternate_version():
+    """Issue #1210 follow-up: a grouped card must stay findable by any local
+    version's file name, and the matching version becomes the card."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "file_name": "lora-MMH3-Huge_Breasts_v1.0.safetensors",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "file_name": "lora-BigSloppyTits_LTXV2.3_v3.0.safetensors",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "any"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        search="BigSloppyTits",
+        group_by_model=True,
+    )
+
+    assert response["total"] == 1
+    item = response["items"][0]
+    assert item["file_name"] == "lora-BigSloppyTits_LTXV2.3_v3.0.safetensors"
+    assert item["version_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_search_matches_alternate_version_hash():
+    """Hash search is version-specific, so it must reach alternates too."""
+    alt_hash = "b" * 64
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "file_name": "lora-MMH3-Huge_Breasts_v1.0.safetensors",
+            "base_model": "MiniMax H3",
+            "sha256": "a" * 64,
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "file_name": "lora-BigSloppyTits_LTXV2.3_v3.0.safetensors",
+            "base_model": "LTXV 2.3",
+            "sha256": alt_hash,
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "any"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        search=alt_hash,
+        group_by_model=True,
+    )
+
+    assert response["total"] == 1
+    assert response["items"][0]["sha256"] == alt_hash
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_search_respects_search_options():
+    """The pre-group search pass uses the same options as the regular pass, so
+    a term confined to the file name stays filtered out when filename search is
+    disabled."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "file_name": "lora-MMH3-Huge_Breasts_v1.0.safetensors",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "file_name": "lora-BigSloppyTits_LTXV2.3_v3.0.safetensors",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "any"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        search="BigSloppyTits",
+        search_options={"filename": False, "modelname": True},
+        group_by_model=True,
+    )
+
+    assert response["items"] == []
+    assert response["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_search_and_base_filter_must_both_match():
+    """Group-aware filters are ANDed: the representative must satisfy the
+    search term *and* the base-model filter, so a group that only has one
+    version per criterion is not returned."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "file_name": "lora-MMH3-Huge_Breasts_v1.0.safetensors",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "file_name": "lora-BigSloppyTits_LTXV2.3_v3.0.safetensors",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "any"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        search="MiniMax",
+        base_models=["LTXV 2.3"],
+        group_by_model=True,
+    )
+
+    assert response["items"] == []
+    assert response["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_group_by_model_search_same_base_mode_unchanged():
+    """same_base grouping already isolates the versions: searching an alternate
+    file name returns that version's own card."""
+    items = [
+        {
+            "model_name": "Huge Breasts (MiniMax)",
+            "file_name": "lora-MMH3-Huge_Breasts_v1.0.safetensors",
+            "base_model": "MiniMax H3",
+            "civitai": {"modelId": 1890652, "id": 3220778},
+        },
+        {
+            "model_name": "Huge Breasts (LTXV)",
+            "file_name": "lora-BigSloppyTits_LTXV2.3_v3.0.safetensors",
+            "base_model": "LTXV 2.3",
+            "civitai": {"modelId": 1890652, "id": 3153430},
+        },
+    ]
+    settings = StubSettings({"version_grouping": "same_base"})
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=settings,
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="name:asc",
+        search="BigSloppyTits",
+        group_by_model=True,
+    )
+
+    assert response["total"] == 1
+    item = response["items"][0]
+    assert item["base_model"] == "LTXV 2.3"
+    assert item["version_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_get_paginated_data_versions_count_non_grouped_desc():
     """Non-grouped, versions_count:desc — groups by model, sorts by count desc,
     within-group by version id desc, then flattens."""
@@ -1465,3 +1842,100 @@ async def test_get_folder_tree_include_empty_uses_live_enumeration():
 
     assert default_tree == {"a": {"b": {}}}
     assert include_empty_tree == {"a": {"b": {}}, "empty": {}}
+
+
+@pytest.mark.asyncio
+async def test_published_sort_triggers_one_backfill_before_full_pagination():
+    items = [
+        {
+            "model_name": name,
+            "file_name": name,
+            "file_path": f"/models/{name}.safetensors",
+            "folder": "root",
+            "civitai": {"publishedAt": published_at} if published_at else {},
+        }
+        for name, published_at in [
+            ("Oldest", "2023-01-01T00:00:00Z"),
+            ("Newest", "2025-01-01T00:00:00Z"),
+            ("Middle", "2024-01-01T00:00:00Z"),
+            ("Missing", None),
+            ("Invalid", "bad-date"),
+        ]
+    ]
+    scanner = StubCacheScanner(items)
+    service = DummyService(
+        model_type="stub",
+        scanner=scanner,
+        metadata_class=BaseModelMetadata,
+        cache_repository=ModelCacheRepository(scanner),
+        filter_set=PassThroughFilterSet(),
+        search_strategy=NoSearchStrategy(),
+        settings_provider=StubSettings({}),
+    )
+
+    await service.get_paginated_data(page=1, page_size=10, sort_by="name:asc")
+    assert scanner.backfill_calls == 0
+
+    names = []
+    for page in (1, 2, 3):
+        response = await service.get_paginated_data(
+            page=page,
+            page_size=2,
+            sort_by="published:desc",
+        )
+        names.extend(item["model_name"] for item in response["items"])
+
+    assert names == ["Newest", "Middle", "Oldest", "Missing", "Invalid"]
+    assert scanner.backfill_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_grouped_published_sort_uses_the_visible_representative():
+    items = [
+        {
+            "model_name": "Model A",
+            "file_name": "a-v1",
+            "file_path": "/models/a-v1.safetensors",
+            "folder": "root",
+            "civitai": {"modelId": 1, "id": 100, "publishedAt": "2020-01-01T00:00:00Z"},
+        },
+        {
+            "model_name": "Model B",
+            "file_name": "b-v1",
+            "file_path": "/models/b-v1.safetensors",
+            "folder": "root",
+            "civitai": {"modelId": 2, "id": 100, "publishedAt": "2021-01-01T00:00:00Z"},
+        },
+        {
+            "model_name": "Model A",
+            "file_name": "a-v2",
+            "file_path": "/models/a-v2.safetensors",
+            "folder": "root",
+            "civitai": {"modelId": 1, "id": 200},
+        },
+        {
+            "model_name": "Model B",
+            "file_name": "b-v2",
+            "file_path": "/models/b-v2.safetensors",
+            "folder": "root",
+            "civitai": {"modelId": 2, "id": 200, "publishedAt": "2022-01-01T00:00:00Z"},
+        },
+    ]
+    service = DummyService(
+        model_type="stub",
+        scanner=object(),
+        metadata_class=BaseModelMetadata,
+        cache_repository=StubRepository(items),
+        settings_provider=StubSettings({"version_grouping": "any"}),
+    )
+
+    response = await service.get_paginated_data(
+        page=1,
+        page_size=10,
+        sort_by="published:desc",
+        group_by_model=True,
+    )
+
+    assert [item["civitai"]["modelId"] for item in response["items"]] == [2, 1]
+    assert response["items"][0]["file_name"] == "b-v2"
+    assert response["items"][1]["file_name"] == "a-v2"

@@ -78,12 +78,16 @@ setattr(comfy_mock, "utils", MockModule("comfy.utils"))
 setattr(comfy_mock.utils, "load_torch_file", mock.MagicMock(return_value={}))
 setattr(comfy_mock, "sd", MockModule("comfy.sd"))
 setattr(comfy_mock.sd, "load_lora_for_models", mock.MagicMock(return_value=(None, None)))
+setattr(comfy_mock, "lora", MockModule("comfy.lora"))
+setattr(comfy_mock, "lora_convert", MockModule("comfy.lora_convert"))
 setattr(comfy_mock, "model_management", MockModule("comfy.model_management"))
 setattr(comfy_mock, "comfy_types", MockModule("comfy.comfy_types"))
 setattr(comfy_mock.comfy_types, "IO", mock.MagicMock())
 sys.modules['comfy'] = comfy_mock
 sys.modules['comfy.utils'] = comfy_mock.utils
 sys.modules['comfy.sd'] = comfy_mock.sd
+sys.modules['comfy.lora'] = comfy_mock.lora
+sys.modules['comfy.lora_convert'] = comfy_mock.lora_convert
 sys.modules['comfy.model_management'] = comfy_mock.model_management
 sys.modules['comfy.comfy_types'] = comfy_mock.comfy_types
 sys.modules['comfy.hooks'] = MockModule("comfy.hooks")
@@ -98,6 +102,26 @@ setattr(nodes_mock, "LoraLoader", mock.MagicMock())
 setattr(nodes_mock, "SaveImage", mock.MagicMock())
 setattr(nodes_mock, "NODE_CLASS_MAPPINGS", {})
 sys.modules['nodes'] = nodes_mock
+
+# Import-time isolation: importing py.config runs the module-level
+# ``config = Config()``, which scans roots and writes the symlink cache. At
+# collection time no fixture is active yet, so without a pinned settings dir
+# that write lands in the real user config
+# (~/.config/ComfyUI-LoRA-Manager/cache/symlink/symlink_map.json), clobbering
+# its fingerprint with the mocked (empty) root set and forcing a symlink
+# rescan at the next real ComfyUI startup. Force the import here, under a
+# throwaway settings dir, so the real cache is never touched. The per-test
+# _isolate_settings_dir fixture below keeps its own finer-grained isolation.
+import os
+import tempfile
+
+os.environ["LORA_MANAGER_SETTINGS_DIR"] = tempfile.mkdtemp(
+    prefix="lm-pytest-import-"
+)
+try:
+    import py.config  # noqa: F401
+finally:
+    os.environ.pop("LORA_MANAGER_SETTINGS_DIR", None)
 
 
 @pytest.fixture(autouse=True)
@@ -265,6 +289,9 @@ class MockModelService:
     async def get_model_metadata(self, *_args, **_kwargs):  # pragma: no cover
         return {}
 
+    async def get_model_metadata_with_fallback(self, *_args, **_kwargs):  # pragma: no cover
+        return {}, False, False
+
     async def get_model_description(self, *_args, **_kwargs):  # pragma: no cover
         return ""
 
@@ -361,6 +388,7 @@ def reset_singletons():
     from py.services.service_registry import ServiceRegistry
     from py.services.model_scanner import ModelScanner
     from py.services.settings_manager import get_settings_manager
+    from py.services.first_run_manager import reset_first_run_manager
 
     # Reset DownloadManager singleton
     DownloadManager._instance = None
@@ -372,6 +400,9 @@ def reset_singletons():
     # Reset ModelScanner instances
     if hasattr(ModelScanner, '_instances'):
         ModelScanner._instances.clear()
+
+    # Reset FirstRunManager singleton
+    reset_first_run_manager()
 
     # Reset SettingsManager
     settings_manager = get_settings_manager()
@@ -386,4 +417,5 @@ def reset_singletons():
     ServiceRegistry._initialized = False  # pyright: ignore[reportAttributeAccessIssue]
     if hasattr(ModelScanner, '_instances'):
         ModelScanner._instances.clear()
+    reset_first_run_manager()
 

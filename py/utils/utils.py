@@ -409,6 +409,12 @@ def fuzzy_match(text: str, pattern: str, threshold: float = 0.85) -> bool:
     """
     Check if text matches pattern using fuzzy matching.
     Returns True if similarity ratio is above threshold.
+
+    Two cheap necessary conditions gate ``SequenceMatcher``: its ratio
+    ``2*M/(len_a+len_b)`` is bounded both by the length ratio and by the number
+    of characters the two strings have in common. Skipping pairs that cannot
+    reach ``threshold`` keeps per-keystroke searches responsive on large
+    libraries without changing a single result (see #1179).
     """
     if not pattern or not text:
         return False
@@ -419,6 +425,7 @@ def fuzzy_match(text: str, pattern: str, threshold: float = 0.85) -> bool:
 
     # Split pattern into words
     search_words = pattern.split()
+    text_parts = None
 
     # Check each word
     for word in search_words:
@@ -428,9 +435,39 @@ def fuzzy_match(text: str, pattern: str, threshold: float = 0.85) -> bool:
 
         # If not found as substring, try fuzzy matching
         # Check if any part of the text matches this word
+        word_len = len(word)
+        doubled_word_len = 2 * word_len
+        matcher = None
         found_match = False
-        for text_part in text.split():
-            ratio = SequenceMatcher(None, text_part, word).ratio()
+        if text_parts is None:
+            text_parts = text.split()
+        for text_part in text_parts:
+            part_len = len(text_part)
+            total_len = word_len + part_len
+            min_len = part_len if part_len < word_len else word_len
+            required_matches = threshold * total_len
+
+            # No pairing can beat 2*min_len/total_len, so a text part whose
+            # length is far off the query word is discarded outright.
+            if 2 * min_len < required_matches:
+                continue
+
+            # Each absent character rules out its occurrences in the query.
+            # Keep the bound doubled to compare directly with required_matches.
+            common = doubled_word_len
+            for char in word:
+                if char not in text_part:
+                    common -= 2
+                    if common < required_matches:
+                        break
+            if common < required_matches:
+                continue
+
+            if matcher is None:
+                matcher = SequenceMatcher(None, text_part, word)
+            else:
+                matcher.set_seq1(text_part)
+            ratio = matcher.ratio()
             if ratio >= threshold:
                 found_match = True
                 break
@@ -827,8 +864,11 @@ def calculate_filename_for_model(
     lowercase_tags = [
         tag.lower() for tag in model_data.get("tags", []) if isinstance(tag, str)
     ]
+    # Filenames keep the first-tag fallback regardless of the unsorted setting:
+    # that setting is about where files are FOLDED, and applying it here would
+    # silently rename files for users who only asked for tidier folders.
     first_tag = settings_manager.resolve_priority_tag_for_model(
-        lowercase_tags, model_type
+        lowercase_tags, model_type, use_unsorted_fallback=False
     )
 
     model_name = model_data.get("model_name", "")

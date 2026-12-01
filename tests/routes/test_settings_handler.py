@@ -1,5 +1,5 @@
 import json
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
@@ -16,14 +16,7 @@ class FakeRequest:
 
 
 class DummySettings:
-    def __init__(self):
-        self.activated = None
-        self.should_raise: Optional[Exception] = None
-
-    def activate_library(self, name):
-        if self.should_raise:
-            raise self.should_raise
-        self.activated = name
+    pass
 
 
 def json_payload(response) -> Any:
@@ -53,113 +46,6 @@ def handler():
         metadata_provider_updater=noop_async,
         downloader_factory=dummy_downloader_factory,
     )
-
-
-@pytest.mark.asyncio
-async def test_get_libraries_returns_registry(monkeypatch, handler):
-    registry = {"libraries": {"default": {"name": "Default"}}, "active_library": "default"}
-    monkeypatch.setattr(config, "get_library_registry_snapshot", lambda: registry)
-
-    response = await handler.get_libraries(FakeRequest())
-    payload = json_payload(response)
-
-    assert response.status == 200
-    assert payload == {
-        "success": True,
-        "libraries": registry["libraries"],
-        "active_library": "default",
-    }
-
-
-@pytest.mark.asyncio
-async def test_get_libraries_handles_errors(monkeypatch, handler):
-    def boom():
-        raise RuntimeError("exploded")
-
-    monkeypatch.setattr(config, "get_library_registry_snapshot", boom)
-
-    response = await handler.get_libraries(FakeRequest())
-    payload = json_payload(response)
-
-    assert response.status == 500
-    assert payload["success"] is False
-    assert payload["error"] == "exploded"
-
-
-@pytest.mark.asyncio
-async def test_activate_library_success(monkeypatch):
-    dummy_settings = DummySettings()
-    handler = SettingsHandler(
-        settings_service=dummy_settings,
-        metadata_provider_updater=noop_async,
-        downloader_factory=dummy_downloader_factory,
-    )
-
-    registry = {"libraries": {"alpha": {"name": "Alpha"}}, "active_library": "alpha"}
-    monkeypatch.setattr(config, "get_library_registry_snapshot", lambda: registry)
-
-    response = await handler.activate_library(
-    FakeRequest(json_data={"library": "alpha"})  # pyright: ignore[reportArgumentType]
-)
-    payload = json_payload(response)
-
-    assert response.status == 200
-    assert payload == {
-        "success": True,
-        "active_library": "alpha",
-        "libraries": registry["libraries"],
-    }
-    assert dummy_settings.activated == "alpha"
-
-
-@pytest.mark.asyncio
-async def test_activate_library_requires_name(handler):
-    response = await handler.activate_library(FakeRequest(json_data={}))
-    payload = json_payload(response)
-
-    assert response.status == 400
-    assert payload["success"] is False
-    assert payload["error"] == "Library name is required"
-
-
-@pytest.mark.asyncio
-async def test_activate_library_unknown_returns_404(monkeypatch):
-    dummy_settings = DummySettings()
-    dummy_settings.should_raise = KeyError("Unknown library")
-    handler = SettingsHandler(
-        settings_service=dummy_settings,
-        metadata_provider_updater=noop_async,
-        downloader_factory=dummy_downloader_factory,
-    )
-
-    response = await handler.activate_library(
-    FakeRequest(json_data={"library": "ghost"})  # pyright: ignore[reportArgumentType]
-)
-    payload = json_payload(response)
-
-    assert response.status == 404
-    assert payload["success"] is False
-    assert payload["error"] == "'Unknown library'"
-
-
-@pytest.mark.asyncio
-async def test_activate_library_unexpected_error_returns_500(monkeypatch):
-    dummy_settings = DummySettings()
-    dummy_settings.should_raise = ValueError("bad things")
-    handler = SettingsHandler(
-        settings_service=dummy_settings,
-        metadata_provider_updater=noop_async,
-        downloader_factory=dummy_downloader_factory,
-    )
-
-    response = await handler.activate_library(
-    FakeRequest(json_data={"library": "broken"})  # pyright: ignore[reportArgumentType]
-)
-    payload = json_payload(response)
-
-    assert response.status == 500
-    assert payload["success"] is False
-    assert payload["error"] == "bad things"
 
 
 class DummySettingsForGet:
@@ -291,3 +177,60 @@ async def test_get_settings_standalone_filters_template_placeholders(
         "loras": ["/real/loras"],
         "vae": [],
     }
+
+
+@pytest.mark.asyncio
+async def test_get_settings_exposes_workflow_path_in_plugin_mode(
+    monkeypatch, patch_other_models_availability
+):
+    """The workflow library folder is LoRA-Manager-owned in both modes, so it
+    syncs to the frontend even where host-owned folder_paths stay hidden."""
+    monkeypatch.delenv("LORA_MANAGER_STANDALONE", raising=False)
+    handler = make_get_handler({"language": "en"})
+    handler._settings.get_workflow_path = lambda: "/library/workflows"
+
+    response = await handler.get_settings(FakeRequest())
+    payload = json_payload(response)
+
+    assert response.status == 200
+    settings = payload["settings"]
+    assert settings["standalone_mode"] is False
+    assert "folder_paths" not in settings
+    assert settings["workflow_path"] == "/library/workflows"
+    # Companion extension compatibility: a one-item list mirrors the single path.
+    assert settings["workflow_folder_paths"] == ["/library/workflows"]
+
+
+@pytest.mark.asyncio
+async def test_get_settings_workflow_path_fallback_when_stub_lacks_method(
+    monkeypatch, patch_other_models_availability
+):
+    monkeypatch.delenv("LORA_MANAGER_STANDALONE", raising=False)
+    handler = make_get_handler({"language": "en"})
+
+    response = await handler.get_settings(FakeRequest())
+    payload = json_payload(response)
+
+    assert response.status == 200
+    assert payload["settings"]["workflow_path"] == ""
+    assert payload["settings"]["workflow_folder_paths"] == []
+
+
+@pytest.mark.asyncio
+async def test_update_settings_saves_workflow_path_via_generic_set(
+    monkeypatch, patch_other_models_availability
+):
+    """workflow_path is a normal setting; SettingsManager.set() applies the new
+    root live, so the handler must not need a dedicated merge branch."""
+    monkeypatch.delenv("LORA_MANAGER_STANDALONE", raising=False)
+    handler = make_get_handler({"language": "en"})
+
+    response = await handler.update_settings(
+        FakeRequest(json_data={"workflow_path": "/library/workflows"})
+    )
+    payload = json_payload(response)
+
+    assert response.status == 200
+    assert payload["success"] is True
+    assert handler._settings.set_calls == [("workflow_path", "/library/workflows")]
+    assert handler._settings._values["workflow_path"] == "/library/workflows"

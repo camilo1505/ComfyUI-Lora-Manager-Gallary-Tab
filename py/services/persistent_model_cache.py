@@ -3,6 +3,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -47,6 +48,30 @@ class PersistedCacheData:
 DEFAULT_LICENSE_FLAGS = 127  # 127 (0b1111111) encodes default CivitAI permissions with all commercial modes enabled.
 
 
+def _json_list_or_none(value: Any) -> Optional[str]:
+    """Encode a list field as JSON for storage; keep None as NULL."""
+
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
+def _json_list_from_row(value: Any) -> List[Any]:
+    """Decode a JSON list column back into a list (empty on bad data)."""
+
+    if not value:
+        return []
+    if isinstance(value, list):
+        return value
+    try:
+        decoded = json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return decoded if isinstance(decoded, list) else []
+
+
 class PersistentModelCache:
     """Persist core model metadata and hash index data in SQLite."""
 
@@ -62,6 +87,7 @@ class PersistentModelCache:
         "sha256",
         "autov3",
         "quantization",
+        "quantization_source",
         "base_model",
         "preview_url",
         "preview_nsfw_level",
@@ -74,7 +100,9 @@ class PersistentModelCache:
         "civitai_model_id",
         "civitai_model_type",
         "civitai_name",
+        "civitai_published_at",
         "civitai_creator_username",
+        "civitai_creator_image",
         "trained_words",
         "license_flags",
         "civitai_deleted",
@@ -88,6 +116,18 @@ class PersistentModelCache:
         "hf_url",
         "source_model_id",
         "source_version_id",
+        "workflow_format",
+        "node_count",
+        "node_classes",
+        "model_refs",
+        "civitai_refs",
+        "wildcard_format",
+        "files",
+        "entries",
+        "errors",
+        "unsupported_files",
+        "entry_count",
+        "value_count",
     )
     _MODEL_UPDATE_COLUMNS: Tuple[str, ...] = _MODEL_COLUMNS[2:]
     _instances: Dict[str, "PersistentModelCache"] = {}
@@ -181,11 +221,13 @@ class PersistentModelCache:
                     trained_words = []
 
             creator_username = row["civitai_creator_username"]
+            creator_image = row["civitai_creator_image"]
+            published_at = row["civitai_published_at"]
             civitai: Optional[Dict[str, Any]] = None
             civitai_has_data = any(
                 row[col] is not None
                 for col in ("civitai_id", "civitai_model_id", "civitai_model_type", "civitai_name")
-            ) or trained_words or creator_username
+            ) or trained_words or creator_username or published_at
             if civitai_has_data:
                 civitai = {}
                 if row["civitai_id"] is not None:
@@ -194,10 +236,15 @@ class PersistentModelCache:
                     civitai["modelId"] = row["civitai_model_id"]
                 if row["civitai_name"]:
                     civitai["name"] = row["civitai_name"]
+                if published_at:
+                    civitai["publishedAt"] = published_at
                 if trained_words:
                     civitai["trainedWords"] = trained_words
                 if creator_username:
-                    civitai.setdefault("creator", {})["username"] = creator_username
+                    creator_payload = civitai.setdefault("creator", {})
+                    creator_payload["username"] = creator_username
+                    if creator_image:
+                        creator_payload["image"] = creator_image
                 model_type_value = row["civitai_model_type"]
                 if model_type_value:
                     civitai.setdefault("model", {})["type"] = model_type_value
@@ -237,6 +284,22 @@ class PersistentModelCache:
                 "source_model_id": row["source_model_id"] or "",
                 "source_version_id": row["source_version_id"] or "",
             }
+            if model_type == "workflow":
+                item["workflow_format"] = row["workflow_format"] or ""
+                item["node_count"] = row["node_count"] or 0
+                item["node_classes"] = _json_list_from_row(row["node_classes"])
+                item["model_refs"] = _json_list_from_row(row["model_refs"])
+                item["civitai_refs"] = _json_list_from_row(row["civitai_refs"])
+            if model_type == "wildcard":
+                item["wildcard_format"] = row["wildcard_format"] or ""
+                item["files"] = _json_list_from_row(row["files"])
+                item["entries"] = _json_list_from_row(row["entries"])
+                item["errors"] = _json_list_from_row(row["errors"])
+                item["unsupported_files"] = _json_list_from_row(
+                    row["unsupported_files"]
+                )
+                item["entry_count"] = row["entry_count"] or 0
+                item["value_count"] = row["value_count"] or 0
             # Legacy rows only carry `hf_url`; derive the canonical pair so
             # every consumer sees the same shape.
             normalize_metadata_source(item)
@@ -244,6 +307,8 @@ class PersistentModelCache:
                 item["autov3"] = (row["autov3"] or "").lower()
             if row["quantization"] is not None:
                 item["quantization"] = row["quantization"] or ""
+            if row["quantization_source"] is not None:
+                item["quantization_source"] = row["quantization_source"] or None
             raw_data.append(item)
 
         hash_pairs = [(entry["sha256"].lower(), entry["file_path"]) for entry in hash_rows if entry["sha256"]]
@@ -386,6 +451,10 @@ class PersistentModelCache:
                             )
                             conn.executemany(
                                 "DELETE FROM excluded_models WHERE model_type = ? AND file_path = ?",
+                                to_remove_models,
+                            )
+                            conn.executemany(
+                                "DELETE FROM published_at_probes WHERE model_type = ? AND file_path = ?",
                                 to_remove_models,
                             )
 
@@ -606,6 +675,73 @@ class PersistentModelCache:
         except Exception as exc:
             logger.warning("Failed to persist cache for %s: %s", model_type, exc)
 
+    def load_published_at_probe_paths(self, model_type: str) -> Set[str]:
+        """Return model paths whose publication date was already probed.
+
+        The rows are a negative cache: each path was read from its sidecar and
+        the sidecar carried no ``civitai.publishedAt``. Paths are returned
+        without touching the filesystem, so a large library pays no per-start
+        cost for models that can never yield a date.
+        """
+        if not self.is_enabled():
+            return set()
+        if not self._schema_initialized:
+            self._initialize_schema()
+        if not self._schema_initialized:
+            return set()
+        try:
+            with self._db_lock:
+                conn = self._connect(readonly=True)
+                try:
+                    rows = conn.execute(
+                        "SELECT file_path FROM published_at_probes WHERE model_type = ?",
+                        (model_type,),
+                    ).fetchall()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.warning(
+                "Failed to load published-at probes for %s: %s", model_type, exc
+            )
+            return set()
+        return {row["file_path"] for row in rows if row["file_path"]}
+
+    def save_published_at_probes(
+        self, model_type: str, file_paths: Sequence[str]
+    ) -> None:
+        """Remember that the sidecars of *file_paths* carry no publication date.
+
+        Probes are written after a successful sidecar read, never after a
+        failed one: memoizing a transient failure (unmounted volume, permission
+        error) would hide a recoverable date for good.
+        """
+        if not file_paths or not self.is_enabled():
+            return
+        now = time.time()
+        rows = [(model_type, path, now) for path in file_paths if path]
+        if not rows:
+            return
+        if not self._schema_initialized:
+            self._initialize_schema()
+        if not self._schema_initialized:
+            return
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO published_at_probes "
+                        "(model_type, file_path, checked_at) VALUES (?, ?, ?)",
+                        rows,
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.warning(
+                "Failed to persist published-at probes for %s: %s", model_type, exc
+            )
+
     # Internal helpers -------------------------------------------------
 
     def _resolve_default_path(self, library_name: str) -> str:
@@ -637,6 +773,7 @@ class PersistentModelCache:
                             sha256 TEXT,
                             autov3 TEXT,
                             quantization TEXT,
+                            quantization_source TEXT,
                             base_model TEXT,
                             preview_url TEXT,
                             preview_nsfw_level INTEGER,
@@ -649,7 +786,9 @@ class PersistentModelCache:
                             civitai_model_id INTEGER,
                             civitai_model_type TEXT,
                             civitai_name TEXT,
+                            civitai_published_at TEXT,
                             civitai_creator_username TEXT,
+                            civitai_creator_image TEXT,
                             trained_words TEXT,
                             civitai_deleted INTEGER,
                             exclude INTEGER,
@@ -661,6 +800,18 @@ class PersistentModelCache:
                             hf_url TEXT DEFAULT '',
                             source_model_id TEXT DEFAULT '',
                             source_version_id TEXT DEFAULT '',
+                            workflow_format TEXT DEFAULT '',
+                            node_count INTEGER DEFAULT 0,
+                            node_classes TEXT,
+                            model_refs TEXT,
+                            civitai_refs TEXT,
+                            wildcard_format TEXT DEFAULT '',
+                            files TEXT,
+                            entries TEXT,
+                            errors TEXT,
+                            unsupported_files TEXT,
+                            entry_count INTEGER DEFAULT 0,
+                            value_count INTEGER DEFAULT 0,
                             PRIMARY KEY (model_type, file_path)
                         );
 
@@ -701,6 +852,17 @@ class PersistentModelCache:
                             key TEXT PRIMARY KEY,
                             value TEXT
                         );
+
+                        -- Negative cache for the "Date Published" backfill: a row
+                        -- means the model's sidecar was read and carried no
+                        -- civitai.publishedAt, so the sidecar is not opened again
+                        -- on later starts. Rows are dropped with their model.
+                        CREATE TABLE IF NOT EXISTS published_at_probes (
+                            model_type TEXT NOT NULL,
+                            file_path TEXT NOT NULL,
+                            checked_at REAL,
+                            PRIMARY KEY (model_type, file_path)
+                        );
                         """
                     )
                     self._ensure_additional_model_columns(conn)
@@ -721,7 +883,9 @@ class PersistentModelCache:
         required_columns = {
             "metadata_source": "TEXT",
             "civitai_creator_username": "TEXT",
+            "civitai_creator_image": "TEXT",
             "civitai_model_type": "TEXT",
+            "civitai_published_at": "TEXT",
             "civitai_deleted": "INTEGER DEFAULT 0",
             "skip_metadata_refresh": "INTEGER DEFAULT 0",
             # Persisting without explicit flags should assume CivitAI's documented defaults (0b111001 == 57).
@@ -734,6 +898,22 @@ class PersistentModelCache:
             "source_version_id": "TEXT DEFAULT ''",
             "autov3": "TEXT",
             "quantization": "TEXT",
+            "quantization_source": "TEXT",
+            # Workflow-specific analysis fields (JSON lists for the *_refs classes).
+            "workflow_format": "TEXT DEFAULT ''",
+            "node_count": "INTEGER DEFAULT 0",
+            "node_classes": "TEXT",
+            "model_refs": "TEXT",
+            "civitai_refs": "TEXT",
+            # Wildcard-specific parsed index fields (JSON lists for the key,
+            # source-file, and error collections).
+            "wildcard_format": "TEXT DEFAULT ''",
+            "files": "TEXT",
+            "entries": "TEXT",
+            "errors": "TEXT",
+            "unsupported_files": "TEXT",
+            "entry_count": "INTEGER DEFAULT 0",
+            "value_count": "INTEGER DEFAULT 0",
         }
 
         for column, definition in required_columns.items():
@@ -765,9 +945,11 @@ class PersistentModelCache:
 
         metadata_source = item.get("metadata_source") or None
         creator_username = None
+        creator_image = None
         creator_data = civitai.get("creator") if isinstance(civitai, dict) else None
         if isinstance(creator_data, dict):
             creator_username = creator_data.get("username") or None
+            creator_image = creator_data.get("image") or None
         model_type_value = None
         if isinstance(civitai, Mapping):
             civitai_model_info = civitai.get("model")
@@ -794,6 +976,8 @@ class PersistentModelCache:
         else:
             quantization_column = quantization_value or ""
 
+        quantization_source = item.get("quantization_source") or None
+
         return (
             model_type,
             item.get("file_path"),
@@ -805,6 +989,7 @@ class PersistentModelCache:
             (item.get("sha256") or "").lower() or None,
             autov3_column,
             quantization_column,
+            quantization_source,
             item.get("base_model") or "",
             item.get("preview_url") or "",
             int(item.get("preview_nsfw_level") or 0),
@@ -817,7 +1002,9 @@ class PersistentModelCache:
             civitai.get("modelId"),
             model_type_value,
             civitai.get("name"),
+            civitai.get("publishedAt") or None,
             creator_username,
+            creator_image,
             trained_words_json,
             int(license_flags),
             1 if item.get("civitai_deleted") else 0,
@@ -831,6 +1018,18 @@ class PersistentModelCache:
             item.get("hf_url") or "",
             item.get("source_model_id") or "",
             item.get("source_version_id") or "",
+            item.get("workflow_format") or "",
+            int(item.get("node_count") or 0),
+            _json_list_or_none(item.get("node_classes")),
+            _json_list_or_none(item.get("model_refs")),
+            _json_list_or_none(item.get("civitai_refs")),
+            item.get("wildcard_format") or "",
+            _json_list_or_none(item.get("files")),
+            _json_list_or_none(item.get("entries")),
+            _json_list_or_none(item.get("errors")),
+            _json_list_or_none(item.get("unsupported_files")),
+            int(item.get("entry_count") or 0),
+            int(item.get("value_count") or 0),
         )
 
     def _insert_model_sql(self) -> str:
@@ -1026,7 +1225,4 @@ class PersistentModelCache:
 
 
 def get_persistent_cache() -> PersistentModelCache:
-    from .settings_manager import get_settings_manager  # Local import to avoid cycles
-
-    library_name = get_settings_manager().get_active_library_name()
-    return PersistentModelCache.get_default(library_name)
+    return PersistentModelCache.get_default("default")

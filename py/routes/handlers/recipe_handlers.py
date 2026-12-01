@@ -16,6 +16,7 @@ from aiohttp import web
 from ...config import config
 from ...services.server_i18n import server_i18n as default_server_i18n
 from ...services.settings_manager import SettingsManager, get_settings_manager
+from ...services.first_run_manager import get_first_run_manager
 from ...services.recipes import (
     RecipeAnalysisService,
     RecipeDownloadError,
@@ -206,6 +207,7 @@ class RecipePageView:
             is_initializing = (
                 recipe_scanner._cache is None or recipe_scanner.is_initializing()
             )
+            awaiting_first_scan = get_first_run_manager().is_awaiting_first_scan()
 
             try:
                 if not is_initializing:
@@ -213,15 +215,20 @@ class RecipePageView:
                 rendered = self._template_env.get_template(self._template_name).render(
                     recipes=[],
                     is_initializing=is_initializing,
+                    awaiting_first_scan=awaiting_first_scan,
                     settings=self._settings,
                     request=request,
                     t=self._server_i18n.get_translation,
                     rel_prefix=relative_root_prefix(request.path),
                 )
-            except Exception as cache_error:  # pragma: no cover - logging path
+            except Exception as cache_error:
                 self._logger.error("Error loading recipe cache data: %s", cache_error)
                 rendered = self._template_env.get_template(self._template_name).render(
                     is_initializing=True,
+                    # Explicit error state on the initialization view; a bare
+                    # is_initializing would loop forever (see model pages).
+                    init_error=str(cache_error),
+                    awaiting_first_scan=awaiting_first_scan,
                     settings=self._settings,
                     request=request,
                     t=self._server_i18n.get_translation,
@@ -774,6 +781,7 @@ class RecipeQueryHandler:
                             {
                                 "id": recipe.get("id"),
                                 "title": recipe.get("title"),
+                                "file_path": recipe.get("file_path"),
                                 "file_url": recipe.get("file_url")
                                 or self._format_recipe_file_url(
                                     recipe.get("file_path", "")
@@ -820,6 +828,30 @@ class RecipeQueryHandler:
                 raise RuntimeError("Recipe scanner unavailable")
 
             recipe_id = request.match_info["recipe_id"]
+
+            # A single-entry copy (used by the per-row send/copy actions on
+            # in-library LoRAs) carries the entry's position in the recipe's
+            # loras array. Tokens are resolved by the scanner, never split out
+            # of the whole-recipe string: LoRA file names may contain spaces.
+            index_param = request.query.get("index")
+            if index_param is not None:
+                try:
+                    index = int(index_param)
+                except (TypeError, ValueError):
+                    return web.json_response(
+                        {"error": "Invalid LoRA index"}, status=400
+                    )
+                try:
+                    syntax = await recipe_scanner.get_recipe_lora_syntax_token(
+                        recipe_id, index
+                    )
+                except RecipeNotFoundError:
+                    return web.json_response({"error": "Recipe not found"}, status=404)
+                except (IndexError, ValueError) as exc:
+                    return web.json_response({"error": str(exc)}, status=400)
+
+                return web.json_response({"success": True, "syntax": syntax})
+
             try:
                 syntax_parts = await recipe_scanner.get_recipe_syntax_tokens(recipe_id)
             except RecipeNotFoundError:
@@ -1359,21 +1391,6 @@ class RecipeManagementHandler:
             _original_image_url,
         ) = await self._download_remote_media(image_url)
 
-        # CivitAI's optimized rendition is re-encoded and metadata-free, so an
-        # embedded ComfyUI workflow only exists in the original. Fetch it
-        # lazily: unlike the URL import path (which needs the original for
-        # metadata parsing anyway), this path would download it purely for the
-        # workflow, so it is skipped unless the API reports one.
-        original_workflow = None
-        if _original_image_url and self._meta_indicates_comfy_workflow(
-            civitai_meta_raw
-        ):
-            _raw_original, original_workflow = await self._fetch_original_media(
-                _original_image_url
-            )
-        if original_workflow:
-            metadata["workflow"] = original_workflow
-
         # Build a version-cached map of local model hashes to cache items so
         # CivitaiApiMetadataParser can skip CivitAI API calls for models that
         # exist on disk. Built once and shared by every parse pass below.
@@ -1422,6 +1439,23 @@ class RecipeManagementHandler:
             self._logger.warning(
                 "Failed to extract embedded metadata during import: %s", exc
             )
+
+        # CivitAI's optimized rendition is re-encoded and metadata-free, so an
+        # embedded ComfyUI workflow only exists in the original. The API's
+        # meta.comfy is not a reliable signal (it can be absent even when the
+        # original embeds a workflow), so mirror the URL import path: fetch the
+        # original whenever the optimized rendition yielded no parsed metadata.
+        # meta.comfy remains an extra trigger for previews that do parse.
+        original_workflow = None
+        if _original_image_url and (
+            not parsed_embedded
+            or self._meta_indicates_comfy_workflow(civitai_meta_raw)
+        ):
+            _raw_original, original_workflow = await self._fetch_original_media(
+                _original_image_url
+            )
+        if original_workflow:
+            metadata["workflow"] = original_workflow
 
         # Parse CivitAI API meta to discover all resources from modelVersionIds
         # (modelVersionIds is injected at root level by _download_remote_media).

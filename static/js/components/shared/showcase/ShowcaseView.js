@@ -11,6 +11,7 @@
  * VerticalListView.js). A segmented toggle in the toolbar switches layouts.
  */
 import { showToast } from '../../../utils/uiHelpers.js';
+import { isVideoPreviewUrl } from '../../../utils/mediaTypes.js';
 import { state } from '../../../state/index.js';
 import { modalManager } from '../../../managers/ModalManager.js';
 import { translate } from '../../../utils/i18nHelpers.js';
@@ -22,7 +23,8 @@ import {
     initMediaControlHandlers,
     positionAllMediaControls
 } from './MediaUtils.js';
-import { renderShowcaseMediaItem, findLocalFile } from './MediaRenderers.js';
+import { renderShowcaseMediaItem } from './MediaRenderers.js';
+import { findLocalFile } from './exampleMediaResolver.js';
 import { renderVerticalList, initVerticalList } from './VerticalListView.js';
 import { getShowcaseUrl, getDisplayUrl, getGalleryThumbnailUrl } from '../../../utils/civitaiUtils.js';
 import { openMediaViewer, isMediaViewerOpen } from '../MediaViewer.js';
@@ -112,7 +114,7 @@ export async function loadExampleImages(images, modelHash, previewUrl = '') {
  */
 function renderPreviewThumb(previewUrl) {
     if (!previewUrl) return '';
-    const isVideo = previewUrl.endsWith('.mp4') || previewUrl.endsWith('.webm');
+    const isVideo = isVideoPreviewUrl(previewUrl);
     const media = isVideo
         ? `<video src="${escapeAttribute(previewUrl)}" muted playsinline preload="metadata"></video>`
         : `<img src="${escapeAttribute(previewUrl)}" alt="" loading="lazy">`;
@@ -471,7 +473,10 @@ function buildViewerItems() {
             originalRemoteUrl.endsWith('.mp4') || originalRemoteUrl.endsWith('.webm');
         return {
             url: localFile?.path || getShowcaseUrl(originalRemoteUrl, isVideo ? 'video' : 'image'),
-            type: isVideo ? 'video' : 'image'
+            type: isVideo ? 'video' : 'image',
+            source: localFile?.path
+                ? { url: localFile.path }
+                : (originalRemoteUrl ? { url: originalRemoteUrl } : null),
         };
     });
 }

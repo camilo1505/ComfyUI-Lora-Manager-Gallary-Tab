@@ -156,7 +156,9 @@
             "embeddingNameCopied": "已复制 Embedding 语法",
             "modelNameCopied": "模型名称已复制",
             "sendCheckpointToWorkflow": "发送到 ComfyUI",
-            "sendEmbeddingToWorkflow": "发送到 ComfyUI"
+            "sendEmbeddingToWorkflow": "发送到 ComfyUI",
+            "openInComfyUI": "在 ComfyUI 中打开",
+            "copyWorkflowToClipboard": "复制工作流到剪贴板"
         },
         "nsfw": {
             "matureContent": "成熟内容",
@@ -188,7 +190,9 @@
         },
         "footer": {
             "versionCount": "{count} 个版本",
-            "viewAllVersions": "查看所有本地版本"
+            "viewAllVersions": "查看所有本地版本",
+            "quantManual": "手动设置 — 重新关联和重新扫描不会更改此值",
+            "quantResetAuto": "重置为自动"
         }
     },
     "globalContextMenu": {
@@ -254,6 +258,8 @@
             "checkpoints": "Checkpoint",
             "embeddings": "Embedding",
             "other": "其他",
+            "workflows": "工作流",
+            "wildcards": "通配符",
             "statistics": "统计",
             "outputs": "输出"
         },
@@ -271,6 +277,7 @@
                 "loraName": "LoRA 文件名",
                 "loraModel": "LoRA 模型名称",
                 "prompt": "提示词",
+                "triggerWords": "触发词",
                 "hash": "哈希"
             }
         },
@@ -393,10 +400,19 @@
             "copied": "设置路径已复制到剪贴板：{{path}}",
             "clipboardFallback": "设置路径：{{path}}"
         },
+        "comfyuiNodes": {
+            "title": "ComfyUI 节点设置",
+            "description": "与节点相关的设置位于 ComfyUI 设置中。",
+            "openButton": "打开 ComfyUI 设置",
+            "modelNameDisplayLink": "节点标签请在 ComfyUI 节点设置中单独配置",
+            "openSucceeded": "已打开 ComfyUI 设置。",
+            "openFailed": "无法打开 ComfyUI 设置，请先打开 ComfyUI。"
+        },
         "sections": {
             "contentFiltering": "内容过滤",
             "downloads": "下载",
             "videoSettings": "视频设置",
+            "cardPreview": "卡片预览",
             "layoutSettings": "布局设置",
             "licenseIcons": "许可协议图标",
             "misc": "其他",
@@ -418,9 +434,33 @@
         "nav": {
             "general": "通用",
             "interface": "界面",
+            "comfyuiNodes": "ComfyUI 节点",
             "library": "库",
             "organization": "整理",
+            "about": "关于",
             "modelPaths": "模型路径"
+        },
+        "about": {
+            "environmentTitle": "环境",
+            "environmentDescription": "LoRA Manager 与 ComfyUI 使用的版本。",
+            "copy": "复制",
+            "appVersion": "LoRA Manager",
+            "comfyuiVersion": "ComfyUI",
+            "frontendVersion": "ComfyUI 前端",
+            "pythonVersion": "Python",
+            "os": "操作系统",
+            "browser": "浏览器",
+            "hint": "报告问题时请附上这些信息。",
+            "unavailable": "不可用",
+            "copySuccess": "环境信息已复制",
+            "copyFailed": "复制环境信息失败",
+            "linksTitle": "支持与链接",
+            "links": {
+                "reportIssue": "报告问题",
+                "wiki": "文档 Wiki",
+                "github": "GitHub 仓库",
+                "discord": "加入 Discord"
+            }
         },
         "search": {
             "placeholder": "搜索设置...",
@@ -448,6 +488,12 @@
         "videoSettings": {
             "autoplayOnHover": "悬停时自动播放视频",
             "autoplayOnHoverHelp": "仅在悬停时播放视频预览"
+        },
+        "cardPreview": {
+            "cycleOnHover": "悬停时轮播示例图片",
+            "cycleOnHoverHelp": "悬停在卡片的预览图片上时，会轮播其示例图片。悬停在卡片的头部或底部区域不会触发轮播，因此操作按钮和悬浮提示仍可正常使用。所选预览图片本身不会改变。视频预览不受影响。",
+            "cycleInterval": "轮播间隔",
+            "cycleIntervalHelp": "悬停卡片时，示例图片切换的时间间隔。"
         },
         "autoOrganizeExclusions": {
             "label": "自动整理排除项",
@@ -621,10 +667,6 @@
             "cardBlurAmountHelp": "调整模型和配方卡片上页眉和页脚叠加层的模糊强度（0 = 无模糊，20 = 最大模糊）。"
         },
         "folderSettings": {
-            "activeLibrary": "活动库",
-            "activeLibraryHelp": "在已配置的库之间切换以更新默认文件夹。更改选择将重新加载页面。",
-            "loadingLibraries": "正在加载库...",
-            "noLibraries": "尚未配置库",
             "defaultLoraRoot": "LoRA 根目录",
             "defaultLoraRootHelp": "设置下载、导入和移动时的默认 LoRA 根目录",
             "defaultCheckpointRoot": "Checkpoint 根目录",
@@ -645,6 +687,16 @@
             "defaultControlnetRootHelp": "设置下载、导入和移动时的默认 ControlNet 根目录",
             "enableOtherModels": "其他模型管理",
             "enableOtherModelsHelp": "关闭后，不会扫描 VAE / Upscaler / Text Encoder / CLIP Vision / ControlNet 文件夹，其他模型页面保持禁用，且无法下载这些模型类型。",
+            "enableWorkflows": "工作流管理",
+            "enableWorkflowsHelp": "关闭后，不会扫描工作流库文件夹，工作流页面保持禁用，且无法关联或下载 CivitAI 的 Workflow 资源。",
+            "enableWildcards": "通配符资源管理",
+            "enableWildcardsHelp": "关闭后，不会扫描通配符库文件夹，通配符页面会保持禁用。已有的手动通配符和已启用的资源仍可正常使用。",
+            "wildcardFolder": "通配符库文件夹",
+            "wildcardFolderHelp": "扫描 Civitai 和本地通配符资源所用的唯一文件夹。无论在插件模式还是独立模式下，都仅由 LoRA Manager 管理。",
+            "wildcardFolderPlaceholder": "/path/to/wildcards-library",
+            "workflowFolder": "工作流库文件夹",
+            "workflowFolderHelp": "用于扫描 ComfyUI 工作流 JSON 文件的单个文件夹。仅由 LoRA Manager 管理（不与 ComfyUI 共享）；更改立即生效。",
+            "workflowFolderPlaceholder": "/path/to/workflows",
             "otherSubTypes": "管理的模型类型",
             "otherSubTypesHelp": "选择要在其他模型页面中扫描和显示的其他模型类别。",
             "subTypeVae": "VAE",
@@ -656,7 +708,11 @@
             "recipesPathHelp": "已保存配方的可选自定义目录。留空则使用第一个 LoRA 根目录下的 recipes 文件夹。",
             "recipesPathPlaceholder": "/path/to/recipes",
             "recipesPathMigrating": "正在迁移配方存储...",
-            "noDefault": "无默认"
+            "noDefault": "无默认",
+            "activeLibrary": "活动库",
+            "activeLibraryHelp": "在已配置的库之间切换以更新默认文件夹。更改选择将重新加载页面。",
+            "loadingLibraries": "正在加载库...",
+            "noLibraries": "尚未配置库"
         },
         "extraFolderPaths": {
             "title": "额外文件夹路径",
@@ -708,7 +764,16 @@
             "pathPlaceholder": "输入路径...",
             "go": "跳转",
             "emptyFolder": "没有子文件夹",
-            "loadError": "目录加载失败"
+            "loadError": "目录加载失败",
+            "newFolder": "新建文件夹",
+            "newFolderPlaceholder": "文件夹名称",
+            "create": "创建",
+            "cancel": "取消",
+            "createError": "创建文件夹失败",
+            "nameRequired": "请输入文件夹名称",
+            "nameInvalid": "文件夹名称包含无效字符",
+            "alreadyExists": "已存在同名文件夹",
+            "permissionDenied": "权限不足"
         },
         "pathValidation": {
             "valid": "路径有效",
@@ -720,6 +785,13 @@
         "priorityTags": {
             "title": "优先标签",
             "description": "为每种模型类型自定义标签优先级顺序 (例如: character, concept, style(toon|toon_style))",
+            "unsortedFallback": {
+                "label": "将没有匹配到优先标签的模型放入同一个文件夹",
+                "help": "没有匹配到优先标签的模型会放入同一个文件夹，而不是按 {first_tag} 创建文件夹。完全没有标签的模型不受影响。默认关闭；在重新整理模型之前，现有文件夹保持不变。",
+                "folderLabel": "文件夹名称",
+                "folderHelp": "没有匹配到优先标签时，用它替代 {first_tag}。在默认模板 {base_model}/{first_tag} 下，结果为 {base_model}/<文件夹名称>。留空则保持当前行为。",
+                "folderPlaceholder": "unsorted"
+            },
             "placeholder": "character, concept, style(toon|toon_style)",
             "helpLinkLabel": "打开优先标签帮助",
             "modelTypes": {
@@ -753,10 +825,12 @@
                 "customTemplate": "自定义模板"
             },
             "customTemplatePlaceholder": "输入自定义模板（如：{base_model}/{author}/{first_tag}）",
+            "workflowHint": "适用于工作流下载以及工作流页面上的自动整理。",
             "modelTypes": {
                 "lora": "LoRA",
                 "checkpoint": "Checkpoint",
-                "embedding": "Embedding"
+                "embedding": "Embedding",
+                "workflow": "工作流"
             },
             "baseModelPathMappings": "基础模型路径映射",
             "baseModelPathMappingsHelp": "为特定基础模型自定义文件夹名称（如“Flux.1 D”→“flux”）",
@@ -970,6 +1044,9 @@
                 "date": "添加日期",
                 "dateDesc": "最新",
                 "dateAsc": "最旧",
+                "published": "发布日期",
+                "publishedDesc": "最新",
+                "publishedAsc": "最旧",
                 "size": "文件大小",
                 "sizeDesc": "最大",
                 "sizeAsc": "最小",
@@ -1038,6 +1115,11 @@
             "checkUpdates": "检查所选更新",
             "moveAll": "移动所选中到文件夹",
             "autoOrganize": "自动整理所选模型",
+            "applyFilenameTemplate": "将文件名模板应用到所选模型",
+            "filenameTemplateScope": {
+                "selected": "所选模型",
+                "folder": "此文件夹"
+            },
             "skipMetadataRefresh": "跳过所选模型的元数据刷新",
             "resumeMetadataRefresh": "恢复所选模型的元数据刷新",
             "setFavorite": "设为收藏",
@@ -1082,6 +1164,7 @@
         "contextMenu": {
             "refreshMetadata": "刷新 CivitAI 数据",
             "checkUpdates": "检查更新",
+            "editPrecision": "编辑精度",
             "linkModel": "链接模型",
             "linkCivitai": "链接到 CivitAI",
             "linkModelSource": "链接到模型来源",
@@ -1090,6 +1173,7 @@
             "copyRecipeSyntax": "复制配方语法",
             "sendToWorkflowAppend": "发送到工作流（追加）",
             "sendToWorkflowReplace": "发送到工作流（替换）",
+            "sendImageToWorkflow": "发送图片到工作流",
             "openExamples": "打开示例文件夹",
             "downloadExamples": "下载示例图片",
             "downloadMissingExamples": "下载缺失的",
@@ -1114,11 +1198,25 @@
     "recipes": {
         "title": "LoRA 配方",
         "filter": {
+            "title": "筛选配方",
             "countTitle": "{name} —— {count} 个配方"
+        },
+        "bulk": {
+            "noSelection": "未选择配方"
+        },
+        "move": {
+            "failed": "移动配方失败：{message}"
+        },
+        "deleteModal": {
+            "message": "你确定要删除此配方吗？",
+            "note": "删除此配方不会影响其中使用的 LoRA 文件。",
+            "deleting": "正在删除..."
         },
         "actions": {
             "sendCheckpoint": "发送到 ComfyUI",
             "sendRecipe": "发送到 ComfyUI",
+            "sendRecipeModes": "发送配方到工作流（单击：追加，Shift+单击：替换）",
+            "shareRecipe": "分享配方",
             "copyRecipeSyntax": "复制配方语法",
             "deleteRecipeWithShortcut": "删除配方（Del）"
         },
@@ -1208,6 +1306,8 @@
             },
             "download": "下载",
             "downloadLoraTooltip": "下载此 LoRA",
+            "sendLoraTooltip": "将此 LoRA 发送到 ComfyUI",
+            "copyLoraSyntaxTooltip": "复制此 LoRA 语法",
             "preparingDownload": "正在准备下载...",
             "reconnect": "重新关联",
             "reconnectTooltip": "与本地 LoRA 重新关联",
@@ -1332,15 +1432,15 @@
             "finding": "正在扫描重复配方...",
             "found": "发现 {count} 个重复组",
             "noGroups": "按当前判重依据未找到重复组",
-            "keepLatest": "保留最新版本",
-            "deleteSelected": "删除已选",
             "includePromptLabel": "将提示词纳入判重",
             "basis": {
                 "loraCombo": "判重依据：LoRA 组合",
                 "loraComboAndPrompt": "判重依据：LoRA 组合 + 提示词",
                 "hintLoraCombo": "使用相同 LoRA（强度一致）的配方会被分组。",
                 "hintPromptIncluded": "仅当配方使用相同的 LoRA（强度一致）且提示词相同时才会被分组。"
-            }
+            },
+            "keepLatest": "保留最新版本",
+            "deleteSelected": "删除已选"
         },
         "contextMenu": {
             "copyRecipe": {
@@ -1350,6 +1450,9 @@
             "sendRecipe": {
                 "missingId": "无法发送配方：缺少配方 ID",
                 "failed": "发送配方到工作流失败"
+            },
+            "sendImage": {
+                "missingImage": "无法发送图片：此配方没有预览图"
             },
             "viewLoras": {
                 "missingId": "无法查看 LoRA：缺少配方 ID",
@@ -1474,6 +1577,170 @@
             "openSettingsFolder": "打开设置文件夹"
         }
     },
+    "wildcards": {
+        "title": "通配符",
+        "loading": "正在加载通配符资源...",
+        "filter": {
+            "title": "筛选通配符"
+        },
+        "search": {
+            "resourceName": "资源名称",
+            "wildcardKeys": "通配符键"
+        },
+        "bulk": {
+            "noSelection": "未选择通配符",
+            "activationSection": "启用",
+            "activateAll": "启用所选项",
+            "deactivateAll": "停用所选项",
+            "updating": "正在更新 {count} 个通配符资源...",
+            "activated": "已启用 {count} 个通配符资源。",
+            "deactivated": "已停用 {count} 个通配符资源。",
+            "partial": "已更新 {succeeded} 个资源；{failed} 个失败。{message}",
+            "failed": "通配符启用状态更新失败：{message}"
+        },
+        "modals": {
+            "bulkDelete": {
+                "title": "删除通配符",
+                "message": "确定要删除所选的 {count} 个通配符吗？",
+                "countMessage": "通配符将被永久删除。"
+            }
+        },
+        "standaloneNotice": "独立模式可以管理通配符库和启用状态。通配符自动补全和运行时展开仅在 ComfyUI 插件模式下可用。",
+        "disabled": {
+            "title": "通配符资源管理已禁用",
+            "description": "从 Civitai 下载通配符包、导入本地文件、查看其内容，并精确选择哪些通配符键可供 ComfyUI 使用。",
+            "enableButton": "启用通配符管理",
+            "hint": "即使资源管理处于禁用状态，已放入手动通配符文件夹中的文件仍可正常使用。",
+            "enableFailed": "启用通配符管理失败：{message}"
+        },
+        "noPaths": {
+            "title": "未配置通配符库文件夹",
+            "description": "请在“设置 > 库”中为下载和导入的通配符资源选择一个文件夹。",
+            "openSettings": "打开设置"
+        },
+        "card": {
+            "keys": "{count} 个键"
+        },
+        "actions": {
+            "details": "详情",
+            "activate": "启用",
+            "activateWithOptions": "启用...",
+            "deactivate": "停用"
+        },
+        "details": {
+            "keys": "通配符键",
+            "filterKeys": "筛选键",
+            "expand": "展开",
+            "collapse": "折叠",
+            "values": "值",
+            "valueCount": "{count} 个值",
+            "selectKey": "选择一个键以预览其值。",
+            "loading": "正在加载值...",
+            "noValues": "该键没有值。",
+            "loadFailed": "加载值失败。",
+            "noMatches": "没有通配符键符合此筛选条件。",
+            "empty": "该资源中没有解析出的通配符键。",
+            "renderLimit": "正在显示 {shown}/{total} 个键。请细化筛选条件以缩小结果范围。",
+            "copyKey": "复制通配符引用",
+            "copied": "已复制通配符引用",
+            "unreferenceableKey": "无法引用：{reason}"
+        },
+        "activation": {
+            "settingsTitle": "启用设置",
+            "settingsDescription": "配置 ComfyUI 使用的键。源文件不会被修改。",
+            "keyPrefix": "键前缀（可选）",
+            "namespacePlaceholder": "例如 characters/fantasy",
+            "keyPrefixHelp": "启用时会添加到每个通配符键前。留空则保留原始键。",
+            "keyLabel": "通配符键",
+            "aliasHelp": "这会更改 ComfyUI 使用的键，但不会修改已下载的文件。",
+            "referencePreview": "引用预览",
+            "save": "保存设置",
+            "saveActivate": "保存并启用",
+            "failed": "启用设置更新失败。"
+        },
+        "messages": {
+            "activated": "资源已启用。",
+            "settingsSaved": "启用设置已保存。",
+            "deactivated": "资源已停用。",
+            "unreferenceableKeys": "部分键（{count} 个）无法使用 __key__ 语法引用。"
+        }
+    },
+    "workflows": {
+        "title": "工作流",
+        "itemLabel": "工作流",
+        "filter": {
+            "title": "筛选工作流"
+        },
+        "bulk": {
+            "noSelection": "未选中工作流"
+        },
+        "contextMenu": {
+            "sendToComfy": "在 ComfyUI 中打开",
+            "updateFromComfy": "从 ComfyUI 更新",
+            "copyWorkflow": "复制工作流",
+            "restoreDownloaded": "恢复已下载版本",
+            "moveWorkflow": "将工作流移动到文件夹",
+            "deleteWorkflow": "删除工作流"
+        },
+        "modals": {
+            "delete": {
+                "title": "删除工作流",
+                "message": "你确定要删除此工作流及所有相关文件吗？",
+                "failed": "删除工作流失败：{message}"
+            },
+            "move": {
+                "title": "移动工作流",
+                "bulkTitle": "移动 {count} 个工作流",
+                "selectRoot": "选择工作流根目录：",
+                "targetHint": "选择工作流根目录",
+                "noRoots": "未找到工作流根目录",
+                "failed": "移动工作流失败：{message}"
+            },
+            "bulkDelete": {
+                "title": "删除多个工作流",
+                "message": "你确定要删除所有选中的工作流及其相关文件吗？",
+                "countMessage": "工作流将被永久删除。"
+            }
+        },
+        "relink": {
+            "success": "工作流已成功重新关联到 CivitAI",
+            "civArchiveSuccess": "工作流已成功通过 CivitArchive 重新关联"
+        },
+        "sendToComfy": {
+            "success": "工作流已发送到 ComfyUI",
+            "failed": "发送工作流失败：{message}"
+        },
+        "restoreDownloaded": {
+            "title": "恢复已下载版本？",
+            "message": "这会丢弃本地修改，并将工作流恢复到下载时的版本。",
+            "confirmButton": "恢复",
+            "restoring": "正在恢复工作流...",
+            "success": "工作流已恢复到已下载版本",
+            "failed": "恢复工作流失败：{message}"
+        },
+        "updateFromComfy": {
+            "success": "已从 ComfyUI 更新工作流",
+            "noChanges": "ComfyUI 中没有需要写回的更改",
+            "cancelled": "更新已取消",
+            "failed": "从 ComfyUI 更新失败：{message}"
+        },
+        "copyWorkflow": {
+            "failed": "复制工作流失败：{message}"
+        },
+        "disabled": {
+            "title": "工作流管理已关闭",
+            "description": "启用后可扫描和管理 ComfyUI 工作流文件，保留其 CivitAI 元数据和预览，并将它们发送到正在运行的 ComfyUI 中。",
+            "enableButton": "启用工作流",
+            "hint": "你可以稍后在“设置 > 库”中再次关闭此功能。",
+            "enableFailed": "启用工作流失败"
+        },
+        "noPaths": {
+            "title": "未配置工作流文件夹",
+            "description": "工作流管理已开启，但未配置工作流文件夹。请在“设置 → 库”中设置工作流文件夹，然后重新加载此页面。",
+            "hint": "工作流库文件夹独立于 ComfyUI 内置的工作流列表。",
+            "openSettings": "打开设置"
+        }
+    },
     "sidebar": {
         "modelRoot": "根目录",
         "collapseAll": "折叠所有文件夹",
@@ -1587,6 +1854,11 @@
         "scanFolder": "扫描此文件夹",
         "scanFolderResult": {
             "missing": "该文件夹在磁盘上已不存在，请刷新侧边栏后重试。"
+        },
+        "applyFilenameTemplate": "将文件名模板应用到此文件夹",
+        "applyFilenameTemplateResult": {
+            "missing": "该文件夹在磁盘上已不存在，请刷新侧边栏后重试。",
+            "unsupported": "此页面不支持文件名模板。"
         },
         "switchToListView": "切换到列表视图",
         "switchToTreeView": "切换到树状视图",
@@ -1705,6 +1977,54 @@
         }
     },
     "modals": {
+        "autoOrganizePreview": {
+            "title": "预览自动整理",
+            "scopeSelected": "所选模型",
+            "scopeAll": "所有模型",
+            "scope": "范围：{scope} · {count} 个模型",
+            "previewNotice": "仅供预览。尚未移动任何文件，也未清理任何目录。",
+            "emptyPreview": "此预览没有可用的模型。",
+            "alreadyOrganized": "所有模型都已在正确的位置。",
+            "loadingTitle": "正在计算预览...",
+            "loadingMessage": "不会更改任何文件。",
+            "previewFailed": "预览失败",
+            "retry": "重试",
+            "statWillMove": "待移动",
+            "statSkipped": "已跳过",
+            "statIssues": "问题",
+            "issuesWarning": "预计有 {count} 个模型会失败；其余模型仍会被处理。",
+            "detailsLabel": "预览详情",
+            "movesTab": "移动（{count}）",
+            "skippedTab": "已跳过（{count}）",
+            "issuesTab": "问题（{count}）",
+            "searchPlaceholder": "搜索模型或路径...",
+            "from": "从",
+            "to": "到",
+            "location": "位置",
+            "organizingWith": "整理方式：",
+            "flatStructureRule": "扁平结构（库根目录）",
+            "emptyMoves": "没有需要移动的模型。",
+            "emptySkipped": "没有模型会被跳过。",
+            "emptyIssues": "没有问题需要检查。",
+            "emptySearch": "没有与搜索匹配的结果。",
+            "replanNote": "执行时会根据模型库的最新状态重新计算，因此实际结果可能与此预览不同。",
+            "copyReport": "复制报告",
+            "refresh": "刷新预览",
+            "apply": "整理（{count}）",
+            "noMoves": "没有可应用的移动",
+            "pageStatus": "第 {from}–{to} 项，共 {total} 项",
+            "reasons": {
+                "already_organized": "已整理",
+                "no_file_path": "没有文件路径",
+                "outside_roots": "库根目录之外",
+                "missing_metadata": "缺少元数据",
+                "path_too_long": "目标路径过长",
+                "target_exists": "目标已存在",
+                "planned_collision": "计划移动冲突",
+                "move_failed": "移动失败",
+                "error": "错误"
+            }
+        },
         "exclude": {
             "confirm": "排除"
         },
@@ -1756,6 +2076,8 @@
             "errors": {
                 "invalidUrl": "无效的模型 URL 格式",
                 "noVersions": "此模型没有可用版本",
+                "linkedFileNotFound": "未在所请求的模型版本中找到文件 {fileId}。",
+                "linkedFileNotWeightFile": "文件 {fileId} 不是可下载的模型文件。",
                 "mixedSources": "无法在同一批次中混合使用 CivitAI 和 Hugging Face / ModelScope URL。",
                 "noModelFiles": "在此仓库中未找到模型文件。"
             },
@@ -1808,15 +2130,12 @@
             "title": "排除模型",
             "message": "你确定要排除此模型吗？被排除的模型不会出现在搜索或模型列表中。"
         },
-        "deleteDuplicateRecipes": {
-            "title": "删除重复配方",
-            "message": "你确定要删除选中的重复配方吗？",
-            "countMessage": "配方将被永久删除。"
-        },
-        "deleteDuplicateModels": {
-            "title": "删除重复模型",
-            "message": "你确定要删除选中的重复模型吗？",
-            "countMessage": "模型将被永久删除。"
+        "deleteDuplicates": {
+            "title": "删除已选重复项",
+            "message": "你确定要删除选中的重复项吗？",
+            "countMessage": "个项目将被删除。如果可以恢复，将提供“撤销”操作。",
+            "emptyGroupsWarning": "这将删除 {count} 个重复组中的全部项目，这些组将不会保留任何副本。",
+            "emptyGroupsConfirm": "我明白这些组将不会保留任何副本。"
         },
         "clearCache": {
             "title": "清除缓存文件",
@@ -1845,6 +2164,16 @@
         "filenameTemplateConfirm": {
             "titleApply": "将文件名模板应用到库？",
             "titleRevert": "恢复原始文件名？",
+            "titleApplySelected": "重命名所选文件？",
+            "titleApplyFolder": "重命名此文件夹中的文件？",
+            "titleRevertSelected": "恢复所选文件的原始文件名？",
+            "titleRevertFolder": "恢复此文件夹中的原始文件名？",
+            "messageApplySelected": "{total} 个所选文件中有 {success} 个将按文件名模板重命名。{skipped} 个已符合或会被跳过；{failures} 个无法重命名。这会改变 ComfyUI 读取的相对路径；原始文件名会保留在每个模型的元数据中。",
+            "messageApplyFolder": "此文件夹（含子文件夹）中的 {total} 个文件里有 {success} 个将按文件名模板重命名。{skipped} 个已符合或会被跳过；{failures} 个无法重命名。这会改变 ComfyUI 读取的相对路径；原始文件名会保留在每个模型的元数据中。",
+            "messageRevertSelected": "未设置文件名模板，因此将改为恢复已记录的原始文件名。{total} 个所选文件中有 {success} 个将恢复原名；{skipped} 个没有原始记录或已符合；{failures} 个无法重命名。",
+            "messageRevertFolder": "未设置文件名模板，因此将改为恢复已记录的原始文件名。此文件夹（含子文件夹）中的 {total} 个文件里有 {success} 个将恢复原名；{skipped} 个没有原始记录或已符合；{failures} 个无法重命名。",
+            "renameCountButton": "重命名 {count} 个文件",
+            "restoreCountButton": "恢复 {count} 个文件名",
             "revertButton": "恢复原始文件名"
         },
         "sidecarMigrationConfirm": {
@@ -1993,6 +2322,7 @@
                 "editFileName": "编辑文件名",
                 "editBaseModel": "编辑基础模型",
                 "editVersionName": "编辑版本名称",
+                "editPrecision": "编辑精度",
                 "viewOnCivitai": "在 CivitAI 查看",
                 "viewOnCivitaiText": "在 CivitAI 查看",
                 "viewOnHuggingFace": "在 Hugging Face 查看",
@@ -2003,6 +2333,8 @@
                 "sendToWorkflow": "发送到 ComfyUI",
                 "sendToWorkflowText": "发送到 ComfyUI",
                 "copyHash": "复制哈希值",
+                "calculateHash": "计算哈希值",
+                "retryHash": "重试",
                 "copyCivitaiId": "复制 Civitai ID",
                 "civitaiIdCopied": "Civitai ID 已复制到剪贴板",
                 "deleteModelWithShortcut": "删除模型（Del）"
@@ -2028,7 +2360,14 @@
                 "location": "位置",
                 "baseModel": "基础模型",
                 "size": "大小",
+                "precision": "精度",
+                "precisionAuto": "自动",
+                "precisionManualHint": "手动设置 — 重新关联和重新扫描不会更改此值",
                 "hashes": "哈希值",
+                "hashPending": "尚未计算",
+                "hashCalculating": "正在计算...",
+                "hashFailed": "计算失败",
+                "hashPendingHint": "此 SHA256 哈希值尚未计算。大型模型按需计算哈希，以保持扫描速度。",
                 "civitaiModelId": "模型 ID",
                 "civitaiVersionId": "版本 ID",
                 "unknown": "未知",
@@ -2039,7 +2378,35 @@
                 "aboutThisVersion": "关于此版本",
                 "baseModelSearchPlaceholder": "搜索基础模型...",
                 "baseModelSuggested": "推荐",
-                "baseModelNoMatch": "没有匹配的基础模型"
+                "baseModelNoMatch": "没有匹配的基础模型",
+                "creator": "创作者",
+                "creatorAdd": "添加创作者",
+                "creatorEdit": "编辑创作者",
+                "creatorSearchPlaceholder": "搜索创作者或输入新名称...",
+                "creatorLibraryHeader": "模型库中的创作者",
+                "creatorMatchingHeader": "匹配的创作者",
+                "creatorLibraryCount": "模型库中 {count} 个",
+                "creatorCurrent": "当前：{name}",
+                "creatorCreate": "创建“{name}”",
+                "creatorCreateAnnounce": "按回车键创建 {name}。",
+                "creatorNew": "新创作者",
+                "creatorNoMatch": "没有匹配“{name}”的现有创作者",
+                "creatorEmptyLibrary": "模型库中还没有创作者。输入名称以添加第一个。",
+                "creatorModelCount": "{count} 个模型",
+                "creatorModelCountOne": "{count} 个模型",
+                "creatorMatchCount": "{count} 个匹配",
+                "creatorMatchCountOne": "{count} 个匹配",
+                "creatorShowing": "显示 {shown}/{total} —— 继续输入以缩小范围",
+                "creatorRemove": "移除创作者",
+                "creatorManual": "手动",
+                "creatorManualHint": "手动添加。元数据刷新不会覆盖。",
+                "creatorSaved": "创作者已更新",
+                "creatorRemoved": "创作者已移除",
+                "creatorSaveFailed": "无法更新创作者，请重试。",
+                "creatorLoadFailed": "无法加载创作者。你仍可以输入新名称。",
+                "creatorTooLong": "创作者名称过长（最多 64 个字符）",
+                "creatorLoading": "正在加载创作者...",
+                "creatorKeyboardHint": "↑↓ 导航 · ↵ 选择 · esc 取消"
             },
             "notes": {
                 "saved": "备注保存成功",
@@ -2088,6 +2455,7 @@
             "description": {
                 "noDescription": "暂无模型描述",
                 "failedToLoad": "加载模型描述失败",
+                "offline": "描述与模型文件存储在一起，而该文件位于离线磁盘上。请重新连接磁盘以读取描述。",
                 "editTitle": "编辑模型描述",
                 "validation": {
                     "cannotBeEmpty": "描述不能为空"
@@ -2120,6 +2488,10 @@
                 "noReLicense": "需要相同权限",
                 "restrictionsLabel": "许可证限制"
             },
+            "notices": {
+                "offline": "存放此模型的磁盘处于离线状态。当前显示缓存信息——重新连接磁盘之前，文件操作和编辑不可用。",
+                "partial": "无法读取模型元数据文件。当前显示缓存信息——描述、示例图片和创作者头像可能不可用。"
+            },
             "loading": {
                 "exampleImages": "正在加载示例图片...",
                 "description": "正在加载模型描述...",
@@ -2151,7 +2523,8 @@
                 "nsfwX": "X 级内容",
                 "nsfwXxx": "XXX 级内容",
                 "layoutGallery": "画廊视图",
-                "layoutList": "列表视图"
+                "layoutList": "列表视图",
+                "sendImage": "发送图片到工作流"
             },
             "versions": {
                 "heading": "模型版本",
@@ -2255,7 +2628,8 @@
             "copyReport": "复制报告",
             "downloadCsv": "下载 CSV",
             "columnModelName": "模型名称",
-            "columnError": "错误"
+            "columnError": "错误",
+            "rateLimitedNotice": "获取已中止：已达到元数据提供方的速率限制。请稍后重新执行“从 CivitAI 获取元数据”，以重试剩余的模型。"
         },
         "downloadBatchSummary": {
             "title": "批量下载摘要",
@@ -2271,6 +2645,16 @@
             "close": "关闭",
             "copyReport": "复制报告",
             "retryFailed": "重试失败项（{count}）"
+        },
+        "deleteDuplicateRecipes": {
+            "title": "删除重复配方",
+            "message": "你确定要删除选中的重复配方吗？",
+            "countMessage": "配方将被永久删除。"
+        },
+        "deleteDuplicateModels": {
+            "title": "删除重复模型",
+            "message": "你确定要删除选中的重复模型吗？",
+            "countMessage": "模型将被永久删除。"
         },
         "linkHuggingFace": {
             "title": "链接到 HuggingFace",
@@ -2313,6 +2697,10 @@
             "title": "正在初始化其他模型管理器",
             "message": "正在扫描并构建模型缓存。这可能需要几分钟..."
         },
+        "workflows": {
+            "title": "初始化工作流管理器",
+            "message": "正在扫描并构建工作流缓存。这可能需要几分钟..."
+        },
         "recipes": {
             "title": "初始化配方管理器",
             "message": "正在加载和处理配方。这可能需要几分钟..."
@@ -2348,13 +2736,65 @@
                 "description": "按 Ctrl+F（Mac 上为 Cmd+F）可快速在当前视图内搜索。",
                 "alt": "快速搜索"
             }
+        },
+        "error": {
+            "title": "初始化失败",
+            "message": "扫描你的模型库时出错。",
+            "retry": "重试"
+        }
+    },
+    "firstRun": {
+        "title": "欢迎使用 LoRA 管理器",
+        "description": "开始之前，LoRA Manager 需要扫描你的模型库并生成元数据附属文件。这是一次性步骤；耗时取决于模型库的大小和磁盘速度。",
+        "libraries": {
+            "loras": "LoRA",
+            "checkpoints": "Checkpoint",
+            "embeddings": "Embedding",
+            "other": "其他模型"
+        },
+        "language": {
+            "label": "选择语言"
+        },
+        "libraryStats": "{count} 个模型 · {size}",
+        "rootMissing": "未找到目录",
+        "estimate": "约 {count} 个模型（{size}），预计扫描时间约 {minutes} 分钟，具体取决于模型库大小和磁盘速度。",
+        "noRoots": {
+            "plugin": "未找到可访问的模型文件夹。打开设置配置模型目录，然后重新加载此页面。",
+            "standalone": "未找到可访问的模型文件夹。编辑 settings.json 中的 folder_paths，然后重启服务器。"
+        },
+        "sidecar": {
+            "title": "元数据存储",
+            "alongside": {
+                "label": "与模型文件放在一起（推荐）",
+                "description": "元数据 .json 文件与每个模型文件存放在一起，因此会随模型一起移动。"
+            },
+            "centralized": {
+                "label": "集中目录",
+                "description": "元数据存储在单独的目录中，让模型文件夹保持整洁。",
+                "pathPlaceholder": "集中元数据存储目录"
+            }
+        },
+        "actions": {
+            "start": "开始扫描",
+            "defer": "稍后"
+        },
+        "errors": {
+            "loadFailed": "加载模型库信息失败。",
+            "pathRequired": "请输入用于集中存储元数据的目录。",
+            "startFailed": "无法启动扫描。"
         }
     },
     "duplicates": {
         "found": "发现 {count} 个重复组",
+        "deleting": "正在删除 {count} 个已选项目...",
+        "keepLatest": "保留最新版本",
+        "keepThis": "保留此项",
+        "keepThisTooltip": "保留此项，并选择同组中的其他重复项以供删除。确认前不会删除任何项目。",
+        "noGroups": "没有剩余的重复组",
         "showNotification": "显示重复项通知",
         "deleteSelected": "删除已选",
         "exitMode": "退出模式",
+        "exitDuplicates": "退出重复项",
         "help": {
             "identicalHashes": "哈希相同表示模型文件完全一致，即使文件名或预览不同。",
             "keepOne": "只保留一个版本（建议保留元数据/预览更好的），安全删除其他版本。"
@@ -2389,6 +2829,12 @@
             "embeddingFailed": "添加 Embedding 失败",
             "promptSent": "提示词已发送到工作流",
             "promptFailed": "提示词发送失败",
+            "imageSourceMissing": "未提供图片来源",
+            "noImageTargets": "工作流中没有兼容的图片目标节点。\n在 ComfyUI 中右键 Load Image 节点 → Mark as → Send Image Target",
+            "imageSent": "图片已发送到工作流",
+            "imageSendFailed": "发送图片到工作流失败：{message}",
+            "imageSending": "正在发送图片到工作流...",
+            "imageDownloading": "正在下载图片并发送到工作流...",
             "nodeTypeExcluded": "节点类型 \"{type}\" 已从发送目标中排除"
         },
         "nodeSelector": {
@@ -2396,8 +2842,10 @@
             "lora": "LoRA",
             "embedding": "Embedding",
             "prompt": "提示词",
+            "image": "图片",
             "replace": "替换",
             "append": "追加",
+            "send": "发送",
             "selectTargetNode": "选择目标节点",
             "sendToAll": "全部发送",
             "excludeNodeType": "不再建议此节点类型"
@@ -2420,12 +2868,21 @@
         "title": "帮助与教程",
         "tabs": {
             "gettingStarted": "新手入门",
-            "updateVlogs": "更新日志",
+            "updates": "更新",
             "documentation": "文档",
-            "shortcuts": "快捷键"
+            "shortcuts": "快捷键",
+            "updateVlogs": "更新日志"
         },
         "gettingStarted": {
             "title": "LoRA 管理器新手入门",
+            "stepsTitle": "第一步",
+            "steps": {
+                "configure": "配置你的模型文件夹；如果计划下载模型，请添加 CivitAI API 密钥。",
+                "find": "通过浏览文件夹或搜索名称、标签和触发词来查找模型。",
+                "send": "使用“发送到 ComfyUI”，或将 LoRA 语法复制到兼容的 LoRA Manager 节点。",
+                "refresh": "在 LoRA Manager 之外更改文件后使用“刷新”；仅在缓存不一致时重建缓存。"
+            },
+            "readGuide": "打开新手入门指南",
             "replayTutorial": "重播教程"
         },
         "shortcuts": {
@@ -2450,7 +2907,6 @@
                 "closeModal": "关闭弹窗 / 面板",
                 "openShortcuts": "打开本快捷键面板",
                 "refresh": "刷新模型列表",
-                "fetchMetadata": "从 CivitAI 获取元数据（仅模型页面）",
                 "downloadModel": "下载模型（仅模型页面）",
                 "toggleBulkMode": "切换批量模式",
                 "selectAll": "全选所有可见模型",
@@ -2465,21 +2921,36 @@
                 "deleteEntry": "删除",
                 "cycleMedia": "切换媒体（在示例展示中按 [ / ]）",
                 "swipeTouch": "在触屏设备上切换媒体",
-                "closeViewer": "关闭查看器"
+                "closeViewer": "关闭查看器",
+                "fetchMetadata": "从 CivitAI 获取元数据（仅模型页面）"
             }
         },
         "updateVlogs": {
             "title": "最新更新",
             "watchOnYouTube": "在 YouTube 上观看",
             "playlistTitle": "LoRA 管理器更新播放列表",
-            "playlistDescription": "观看所有更新视频，了解最新功能和改进。"
+            "playlistDescription": "观看所有更新视频，了解最新功能和改进。",
+            "releaseNotes": "在 GitHub 上阅读发布说明"
         },
         "documentation": {
             "title": "文档",
-            "general": "通用",
+            "startSupport": "开始与支持",
+            "workingWithAssets": "使用资源",
+            "integrationConfiguration": "集成与配置",
+            "gettingStarted": "新手入门",
+            "faq": "常见问题",
             "troubleshooting": "故障排查",
-            "modelManagement": "模型管理",
+            "modelLibrary": "模型库",
+            "downloadsOrganization": "下载与整理模型",
             "recipes": "配方",
+            "workflowLibrary": "工作流库",
+            "comfyuiIntegration": "ComfyUI 集成",
+            "configuration": "配置",
+            "loraSyntax": "LoRA 语法与重复文件名",
+            "browserExtension": "LM Civitai 扩展",
+            "browseAll": "浏览所有文档",
+            "general": "通用",
+            "modelManagement": "模型管理",
             "settings": "设置与配置",
             "extensions": "扩展",
             "newBadge": "新"
@@ -2609,8 +3080,11 @@
             "downloadSkippedByBaseModel": "由于基础模型 {baseModel} 已被排除，已跳过下载",
             "autoOrganizeSuccess": "自动整理已成功完成，共 {count} 个 {type}",
             "autoOrganizePartialSuccess": "自动整理完成：已移动 {success} 个，{failures} 个失败，共 {total} 个模型",
+            "autoOrganizeProgressUnavailable": "自动整理完成：已移动 {success} 个，{failures} 个失败，共 {total} 个模型；实时进度不可用",
             "autoOrganizeFailed": "自动整理失败：{error}",
             "filenameTemplateSuccess": "文件名模板已成功应用，共 {count} 个 {type}",
+            "filenameTemplateScopedSuccess": "已重命名 {count} 个文件",
+            "filenameTemplateNothingToRename": "没有可重命名的文件：范围内的文件都已符合模板，或没有可恢复的原始文件名",
             "filenameTemplatePartialSuccess": "文件名模板应用完成：已重命名 {success} 个，{failures} 个失败，共 {total} 个模型",
             "filenameTemplateFailed": "应用文件名模板失败：{error}",
             "noModelsSelected": "未选中模型"
@@ -2635,6 +3109,8 @@
             "noRecipeId": "无配方 ID",
             "sendToWorkflowFailed": "发送配方到工作流失败：{message}",
             "copyFailed": "复制配方语法出错：{message}",
+            "copyLoraFailed": "复制 LoRA 语法出错：{message}",
+            "sendLoraFailed": "发送 LoRA 到工作流失败：{message}",
             "createError": "创建配方时出错：{message}",
             "createFailed": "创建配方失败：{error}",
             "createMissingData": "缺少创建配方所需的数据",
@@ -2728,6 +3204,8 @@
             "nameUpdateFailed": "模型名称更新失败",
             "baseModelUpdated": "基础模型更新成功",
             "baseModelUpdateFailed": "基础模型更新失败",
+            "precisionUpdated": "精度更新成功",
+            "precisionUpdateFailed": "精度更新失败",
             "baseModelNotSelected": "请选择基础模型",
             "bulkBaseModelUpdating": "正在为 {count} 个模型更新基础模型...",
             "bulkBaseModelUpdateSuccess": "成功为 {count} 个模型更新基础模型",
@@ -2794,12 +3272,12 @@
             "compactModeToggled": "紧凑模式 {state}",
             "settingSaveFailed": "保存设置失败：{message}",
             "displayDensitySet": "显示密度已设置为 {density}",
-            "libraryLoadFailed": "加载模型库失败：{message}",
-            "libraryActivateFailed": "激活模型库失败：{message}",
             "languageChangeFailed": "切换语言失败：{message}",
             "cacheCleared": "缓存文件已成功清除。下次操作将重建缓存。",
             "cacheClearFailed": "清除缓存失败：{error}",
-            "cacheClearError": "清除缓存出错：{message}"
+            "cacheClearError": "清除缓存出错：{message}",
+            "libraryLoadFailed": "加载模型库失败：{message}",
+            "libraryActivateFailed": "激活模型库失败：{message}"
         },
         "filters": {
             "applied": "{message}",
@@ -2870,8 +3348,8 @@
             "deleteError": "错误：{message}",
             "deleteSuccess": "成功删除 {count} 个 {type}",
             "deleteFailed": "删除 {type} 失败：{message}",
-            "deletePartialFailed": "[TODO: Translate] Failed to delete {failed} selected {type}: {message}",
-            "cacheUpdateFailed": "[TODO: Translate] The files were deleted but the library cache could not be updated. Run Rebuild Cache to refresh the list."
+            "deletePartialFailed": "删除 {failed} 个选中的 {type} 失败：{message}",
+            "cacheUpdateFailed": "文件已删除，但无法更新模型库缓存。请运行“重建缓存”刷新列表。"
         },
         "controls": {
             "reloadFailed": "重新加载 {pageType} 失败：{message}",
@@ -2884,7 +3362,7 @@
             "contentRatingFailed": "设置内容评级失败：{message}",
             "relinkSuccess": "模型已成功重新关联到 CivitAI",
             "relinkFailed": "错误：{message}",
-            "linkHfSuccess": "模型已成功链接到 HuggingFace",
+            "linkHfSuccess": "模型已成功关联到其模型来源",
             "linkHfFailed": "错误：{message}",
             "linkCivArchSuccess": "模型已成功通过 CivitArchive 重新关联",
             "fetchMetadataFirst": "请先从 CivitAI 获取元数据",
@@ -2928,9 +3406,12 @@
             "refreshFailed": "{action} {type} 失败",
             "metadataRefreshed": "元数据刷新成功",
             "metadataRefreshFailed": "刷新元数据失败：{message}",
+            "hashCalculated": "SHA256 哈希值计算成功",
+            "hashCalculationFailed": "计算哈希值失败：{message}",
             "metadataUpdateComplete": "元数据更新完成",
             "operationCancelled": "操作已由用户取消",
             "operationCancelledPartial": "操作已取消。已处理 {success} 个项目。",
+            "metadataFetchRateLimited": "因速率限制，元数据获取已中止——已更新 {total} 个中的 {success} 个，失败 {failed} 个，跳过 {skipped} 个。请稍后重新从 CivitAI 获取元数据，以重试其余模型。",
             "metadataFetchFailed": "获取元数据失败：{message}",
             "bulkMetadataCompleteAll": "全部 {count} 个 {type} 元数据刷新成功",
             "bulkMetadataCompletePartial": "已刷新 {success}/{total} 个 {type} 元数据",
@@ -3061,6 +3542,12 @@
             "content": "在一个专属页面中扫描和管理 VAE、Upscaler、Text Encoder、CLIP Vision 和 ControlNet 文件，并从 CivitAI 下载。",
             "enable": "启用其他模型",
             "openSettings": "打开设置"
+        },
+        "bulkFetchPrompt": {
+            "title": "让你的模型库焕发生机",
+            "content": "首次扫描发现 {count} 个模型缺少元数据。从 CivitAI 获取这些模型的信息，即可获得预览图片、描述和触发词。",
+            "fetch": "获取元数据",
+            "later": "以后再说"
         },
         "pager": {
             "previous": "上一条通知",

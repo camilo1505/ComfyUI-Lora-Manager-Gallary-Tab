@@ -11,13 +11,19 @@ export const MODEL_TYPES = {
     CHECKPOINT: 'checkpoints',
     EMBEDDING: 'embeddings',
     OUTPUTS: 'outputs',
-    OTHER: 'other'
+    OTHER: 'other',
+    WORKFLOW: 'workflows',
+    WILDCARD: 'wildcards'
 };
 
 // Base API configuration for each model type
 export const MODEL_CONFIG = {
     [MODEL_TYPES.LORA]: {
         displayName: 'LoRA',
+        // The card's top-left pill prefixes the base model with this page's
+        // sub-type. Pages that can show more than one sub-type keep it; a
+        // single-sub-type page would repeat the same constant on every card.
+        showsSubTypeBadge: true,
         singularName: 'lora',
         defaultPageSize: 100,
         supportsLetterFilter: true,
@@ -28,6 +34,7 @@ export const MODEL_CONFIG = {
     },
     [MODEL_TYPES.CHECKPOINT]: {
         displayName: 'Checkpoint',
+        showsSubTypeBadge: true,
         singularName: 'checkpoint',
         defaultPageSize: 100,
         supportsLetterFilter: false,
@@ -38,6 +45,7 @@ export const MODEL_CONFIG = {
     },
     [MODEL_TYPES.EMBEDDING]: {
         displayName: 'Embedding',
+        showsSubTypeBadge: false,
         singularName: 'embedding',
         defaultPageSize: 100,
         supportsLetterFilter: true,
@@ -57,6 +65,7 @@ export const MODEL_CONFIG = {
     },
     [MODEL_TYPES.OTHER]: {
         displayName: 'Other Model',
+        showsSubTypeBadge: true,
         singularName: 'other',
         defaultPageSize: 100,
         supportsLetterFilter: false,
@@ -64,6 +73,28 @@ export const MODEL_CONFIG = {
         supportsMove: true,
         supportsFolderManagement: true,
         templateName: 'other.html'
+    },
+    [MODEL_TYPES.WORKFLOW]: {
+        displayName: 'Workflow',
+        showsSubTypeBadge: false,
+        singularName: 'workflow',
+        defaultPageSize: 100,
+        supportsLetterFilter: false,
+        supportsBulkOperations: true,
+        supportsMove: true,
+        supportsFolderManagement: true,
+        templateName: 'workflows.html'
+    },
+    [MODEL_TYPES.WILDCARD]: {
+        displayName: 'Wildcard',
+        showsSubTypeBadge: false,
+        singularName: 'wildcard',
+        defaultPageSize: 100,
+        supportsLetterFilter: false,
+        supportsBulkOperations: true,
+        supportsMove: true,
+        supportsFolderManagement: true,
+        templateName: 'wildcards.html'
     }
 };
 
@@ -111,6 +142,7 @@ export function getApiEndpoints(modelType) {
         fetchCivitai: `/api/lm/${apiPrefix}/fetch-civitai`,
         fetchAllCivitai: `/api/lm/${apiPrefix}/fetch-all-civitai`,
         relinkCivitai: `/api/lm/${apiPrefix}/relink-civitai`,
+        civitaiModelByVersion: `/api/lm/${apiPrefix}/civitai/model/version`,
         civitaiVersions: `/api/lm/${apiPrefix}/civitai/versions`,
         refreshUpdates: `/api/lm/${apiPrefix}/updates/refresh`,
         fetchMissingLicenses: `/api/lm/${apiPrefix}/updates/fetch-missing-license`,
@@ -141,6 +173,9 @@ export function getApiEndpoints(modelType) {
         verify: `/api/lm/${apiPrefix}/verify-duplicates`,
         metadata: `/api/lm/${apiPrefix}/metadata`,
         modelDescription: `/api/lm/${apiPrefix}/model-description`,
+        // Lazy-hash models (checkpoints, VAEs, text encoders) compute SHA256
+        // on demand; the model modal triggers it from this endpoint.
+        calculateHash: `/api/lm/${apiPrefix}/calculate-hash`,
 
         // Auto-organize operations
         autoOrganize: `/api/lm/${apiPrefix}/auto-organize`,
@@ -166,7 +201,6 @@ export const MODEL_SPECIFIC_ENDPOINTS = {
         civitaiUrl: `/api/lm/${MODEL_TYPES.LORA}/civitai-url`,
         metadata: `/api/lm/${MODEL_TYPES.LORA}/metadata`,
         getTriggerWordsPost: `/api/lm/${MODEL_TYPES.LORA}/get_trigger_words`,
-        civitaiModelByVersion: `/api/lm/${MODEL_TYPES.LORA}/civitai/model/version`,
         civitaiModelByHash: `/api/lm/${MODEL_TYPES.LORA}/civitai/model/hash`,
     },
     [MODEL_TYPES.CHECKPOINT]: {
@@ -181,6 +215,24 @@ export const MODEL_SPECIFIC_ENDPOINTS = {
     [MODEL_TYPES.OTHER]: {
         metadata: `/api/lm/${MODEL_TYPES.OTHER}/metadata`,
         roots_by_subtype: `/api/lm/${MODEL_TYPES.OTHER}/roots_by_subtype`,
+    },
+    [MODEL_TYPES.WORKFLOW]: {
+        metadata: `/api/lm/${MODEL_TYPES.WORKFLOW}/metadata`,
+        sendToComfy: `/api/lm/${MODEL_TYPES.WORKFLOW}/send-to-comfy`,
+        content: `/api/lm/${MODEL_TYPES.WORKFLOW}/content`,
+        comfyuiState: `/api/lm/${MODEL_TYPES.WORKFLOW}/comfyui-state`,
+        updateFromComfy: `/api/lm/${MODEL_TYPES.WORKFLOW}/update-from-comfy`,
+        restore: `/api/lm/${MODEL_TYPES.WORKFLOW}/restore`,
+    },
+    [MODEL_TYPES.WILDCARD]: {
+        metadata: `/api/lm/${MODEL_TYPES.WILDCARD}/metadata`,
+        content: `/api/lm/${MODEL_TYPES.WILDCARD}/content`,
+        entries: `/api/lm/${MODEL_TYPES.WILDCARD}/entries`,
+        active: `/api/lm/${MODEL_TYPES.WILDCARD}/active`,
+        activate: `/api/lm/${MODEL_TYPES.WILDCARD}/activate`,
+        deactivate: `/api/lm/${MODEL_TYPES.WILDCARD}/deactivate`,
+        bulkActivate: `/api/lm/${MODEL_TYPES.WILDCARD}/bulk-activate`,
+        bulkDeactivate: `/api/lm/${MODEL_TYPES.WILDCARD}/bulk-deactivate`,
     }
 };
 

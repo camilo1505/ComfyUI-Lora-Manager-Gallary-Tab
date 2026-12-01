@@ -1,6 +1,7 @@
 import { BaseContextMenu } from './BaseContextMenu.js';
 import { ModelContextMenuMixin } from './ModelContextMenuMixin.js';
-import { showToast, copyToClipboard, sendLoraToWorkflow } from '../../utils/uiHelpers.js';
+import { showToast, copyToClipboard, sendLoraToWorkflow, sendImageToWorkflow } from '../../utils/uiHelpers.js';
+import { isVideoPreviewUrl } from '../../utils/mediaTypes.js';
 import { isModelWeightFile } from '../../utils/modelFileTypes.js';
 import { setSessionItem, removeSessionItem } from '../../utils/storageHelpers.js';
 import { updateRecipeMetadata } from '../../api/recipeApi.js';
@@ -31,10 +32,7 @@ export class RecipeContextMenu extends BaseContextMenu {
         return resetAndReload(false, { preserveScroll: true });
     }
 
-    showMenu(x, y, card) {
-        // Call the parent method first to handle basic positioning
-        super.showMenu(x, y, card);
-
+    prepareMenu(card) {
         // Get recipe data to check for missing LoRAs
         const recipeId = card.dataset.id;
         const missingLorasItem = this.menu.querySelector('.download-missing-item');
@@ -49,6 +47,15 @@ export class RecipeContextMenu extends BaseContextMenu {
             } else {
                 missingLorasItem.style.display = 'none';
             }
+        }
+
+        const sendImageItem = this.menu.querySelector('[data-action="sendimage"]');
+        if (sendImageItem) {
+            const imagePath = card.dataset.filepath || '';
+            const canSend = Boolean(imagePath)
+                && !isVideoPreviewUrl(imagePath)
+                && !state?.global?.settings?.standalone_mode;
+            sendImageItem.style.display = canSend ? 'flex' : 'none';
         }
     }
 
@@ -78,6 +85,9 @@ export class RecipeContextMenu extends BaseContextMenu {
                 // Send recipe to workflow (replace mode)
                 this.sendRecipeToWorkflow(true);
                 break;
+            case 'sendimage':
+                this.sendRecipeImageToWorkflow();
+                break;
             case 'share':
                 // Share recipe
                 this.currentCard.querySelector('.fa-share-alt')?.click();
@@ -86,8 +96,10 @@ export class RecipeContextMenu extends BaseContextMenu {
                 moveManager.showMoveModal(this.currentCard.dataset.filepath);
                 break;
             case 'delete':
-                // Delete recipe
-                this.currentCard.querySelector('.fa-trash')?.click();
+                // The card header no longer carries a delete icon (it now
+                // mirrors the model cards with a copy-syntax action), so
+                // trigger the card's delete flow directly.
+                this.currentCard._recipeCardInstance?.showDeleteConfirmation?.();
                 break;
             case 'viewloras':
                 // View all LoRAs in the recipe
@@ -151,6 +163,17 @@ export class RecipeContextMenu extends BaseContextMenu {
                 console.error('Failed to send recipe to workflow: ', err);
                 showToast('recipes.contextMenu.sendRecipe.failed', {}, 'error');
             });
+    }
+
+    // Send the recipe's preview image to a ComfyUI image input node
+    sendRecipeImageToWorkflow() {
+        const imagePath = this.currentCard?.dataset.filepath;
+        if (!imagePath) {
+            showToast('recipes.contextMenu.sendImage.missingImage', {}, 'error');
+            return;
+        }
+
+        sendImageToWorkflow({ path: imagePath });
     }
 
     // View all LoRAs in the recipe

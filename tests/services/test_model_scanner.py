@@ -33,7 +33,8 @@ from py.services.pending_delete_service import (
 )
 from py.services.persistent_model_cache import PersistentModelCache, DEFAULT_LICENSE_FLAGS
 from py.utils.civitai_utils import build_license_flags
-from py.utils.models import BaseModelMetadata
+from py.utils.models import BaseModelMetadata, LoraMetadata
+from py.utils.sidecar_paths import get_metadata_path
 
 
 class RecordingWebSocketManager:
@@ -86,6 +87,7 @@ class DummyScanner(ModelScanner):
         *,
         hash_index: ModelHashIndex | None = None,
         excluded_models: List[str] | None = None,
+        precomputed_sha256: str | None = None,
     ) -> Optional[Dict[str, Any]]:
         hash_index = hash_index or self._hash_index
         excluded_models = excluded_models if excluded_models is not None else self._excluded_models
@@ -268,6 +270,23 @@ async def test_initialize_cache_populates_cache(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_force_refresh_without_cache_falls_back_to_full_initialization(tmp_path: Path):
+    """A scan fired before background init has run has no cache to reconcile
+    against; it must initialize from scratch instead of crashing."""
+    _create_files(tmp_path)
+    scanner = DummyScanner(tmp_path)
+    assert scanner._cache is None
+
+    cache = await scanner.get_cached_data(force_refresh=True)
+
+    assert scanner._cache is not None
+    assert {item["file_path"] for item in cache.raw_data} == {
+        _normalize_path(tmp_path / "one.txt"),
+        _normalize_path(tmp_path / "nested" / "two.txt"),
+    }
+
+
+@pytest.mark.asyncio
 async def test_initialize_cache_sync_returns_result_without_mutating_state(tmp_path: Path, monkeypatch):
     _create_files(tmp_path)
     scanner = DummyScanner(tmp_path)
@@ -278,7 +297,8 @@ async def test_initialize_cache_sync_returns_result_without_mutating_state(tmp_p
     scanner._cache = ModelCache(raw_data=[{"file_path": "sentinel", "folder": ""}], folders=["existing"])
 
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(None, scanner._initialize_cache_sync, 2, "dummy")
+    collected = scanner._collect_model_files()
+    result = await loop.run_in_executor(None, scanner._initialize_cache_sync, collected, "dummy")
 
     assert isinstance(result, CacheBuildResult)
     assert {item["file_path"] for item in result.raw_data} == {
@@ -290,6 +310,80 @@ async def test_initialize_cache_sync_returns_result_without_mutating_state(tmp_p
 
     assert scanner._cache.raw_data == [{"file_path": "sentinel", "folder": ""}]
     assert scanner._hash_index.get_path("hash-one") is None
+
+
+@pytest.mark.asyncio
+async def test_collect_model_files_records_files_folders_and_bytes(tmp_path: Path):
+    _create_files(tmp_path)
+    scanner = DummyScanner(tmp_path)
+
+    collected = scanner._collect_model_files()
+
+    assert {Path(item.file_path).name for item in collected.files} == {
+        "one.txt",
+        "two.txt",
+        "skip-file.txt",
+    }
+    assert collected.folders == ["nested"]
+    expected_bytes = sum(
+        (tmp_path / name).stat().st_size
+        for name in ("one.txt", "skip-file.txt")
+    ) + (tmp_path / "nested" / "two.txt").stat().st_size
+    assert collected.total_bytes == expected_bytes
+    assert scanner._count_model_files() == len(collected.files)
+
+
+@pytest.mark.asyncio
+async def test_gather_model_data_consumes_collected_without_rewalking(tmp_path: Path, monkeypatch):
+    """The processing phase must not walk the tree a second time."""
+    _create_files(tmp_path)
+    scanner = DummyScanner(tmp_path)
+    collected = scanner._collect_model_files()
+
+    def fail_collect(*_args, **_kwargs):
+        pytest.fail("_gather_model_data re-walked the tree instead of reusing the collected scan")
+
+    monkeypatch.setattr(scanner, "_collect_model_files", fail_collect)
+
+    result = await scanner._gather_model_data(collected=collected)
+
+    assert {item["file_path"] for item in result.raw_data} == {
+        _normalize_path(tmp_path / "one.txt"),
+        _normalize_path(tmp_path / "nested" / "two.txt"),
+    }
+    assert result.all_folders == ["nested"]
+
+
+@pytest.mark.asyncio
+async def test_initialize_cache_sync_broadcasts_structured_progress(tmp_path: Path, monkeypatch):
+    """Progress broadcasts carry processed/total/bytes fields for the UI."""
+    _create_files(tmp_path)
+    scanner = DummyScanner(tmp_path)
+
+    ws_stub = RecordingWebSocketManager()
+    monkeypatch.setattr(model_scanner, "ws_manager", ws_stub)
+
+    collected = scanner._collect_model_files()
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(
+        None, scanner._initialize_cache_sync, collected, "dummy"
+    )
+
+    assert isinstance(result, CacheBuildResult)
+    progress_payloads = [
+        payload
+        for payload in ws_stub.payloads
+        if payload.get("stage") == "process_models"
+    ]
+    assert progress_payloads, "expected process_models progress broadcasts"
+    for payload in progress_payloads:
+        assert {"processed", "total", "bytes_done", "bytes_total"} <= payload.keys()
+
+    # The throttling always lets the final update through.
+    final = progress_payloads[-1]
+    assert final["processed"] == final["total"] == len(collected.files)
+    assert final["bytes_done"] == collected.total_bytes
+    assert final["bytes_total"] == collected.total_bytes
 
 
 @pytest.mark.asyncio
@@ -554,6 +648,63 @@ async def test_load_persisted_cache_rebuilds_off_event_loop(tmp_path: Path, monk
 
 
 @pytest.mark.asyncio
+async def test_load_persisted_cache_skips_quantization_backfill_without_support(tmp_path: Path, monkeypatch):
+    """Non-weight libraries (workflows) must not schedule the quantization pass."""
+    monkeypatch.setenv('LORA_MANAGER_DISABLE_PERSISTENT_CACHE', '0')
+    store = PersistentModelCache(db_path=str(tmp_path / 'cache.sqlite'))
+
+    file_path = tmp_path / 'flow.json'
+    file_path.write_text('{}', encoding='utf-8')
+    normalized = _normalize_path(file_path)
+
+    raw_model = {
+        'file_path': normalized,
+        'file_name': 'flow',
+        'model_name': 'flow',
+        'folder': '',
+        'size': 2,
+        'modified': 123.0,
+        'sha256': 'hash-flow',
+        'base_model': 'test',
+        'preview_url': '',
+        'preview_nsfw_level': 0,
+        'from_civitai': False,
+        'favorite': False,
+        'notes': '',
+        'usage_tips': '',
+        'exclude': False,
+        'db_checked': False,
+        'last_checked_at': 0.0,
+        'tags': [],
+        'civitai': None,
+    }
+    store.save_cache('dummy', [raw_model], {'hash-flow': [normalized]}, [])
+
+    monkeypatch.setattr(model_scanner, 'get_persistent_cache', lambda: store)
+    monkeypatch.setattr(model_scanner, 'ws_manager', RecordingWebSocketManager())
+
+    scanner = DummyScanner(tmp_path)
+    scanner.supports_quantization = False
+
+    started: List[str] = []
+
+    async def _record_autov3() -> None:
+        started.append('autov3')
+
+    async def _record_quantization() -> None:
+        started.append('quantization')
+
+    monkeypatch.setattr(scanner, '_run_autov3_backfill', _record_autov3)
+    monkeypatch.setattr(scanner, '_run_quantization_backfill', _record_quantization)
+
+    assert await scanner._load_persisted_cache('dummy') is True
+    await asyncio.sleep(0)
+
+    # Only the autov3 pass is scheduled: workflows still carry a CivitAI hash.
+    assert started == ['autov3']
+
+
+@pytest.mark.asyncio
 async def test_update_single_model_cache_persists_changes(tmp_path: Path, monkeypatch):
     monkeypatch.setenv('LORA_MANAGER_DISABLE_PERSISTENT_CACHE', '0')
     db_path = tmp_path / 'cache.sqlite'
@@ -712,6 +863,28 @@ async def test_reconcile_cache_adds_new_files_and_updates_hash_index(tmp_path: P
     assert scanner._hash_index.get_path("hash-two") is None
     assert scanner._tags_count == {"alpha": 1, "beta": 1}
     assert cache.folders == [""]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_cache_removes_entries_under_removed_roots(tmp_path: Path):
+    root = tmp_path / "current"
+    root.mkdir()
+    (root / "one.txt").write_text("one", encoding="utf-8")
+    scanner = DummyScanner(root)
+    await scanner._initialize_cache()
+
+    stale_path = _normalize_path(tmp_path / "removed" / "old.txt")
+    stale_entry = dict(scanner._cache.raw_data[0])
+    stale_entry["file_path"] = stale_path
+    stale_entry["sha256"] = "hash-stale"
+    scanner._cache.raw_data.append(stale_entry)
+    scanner._hash_index.add_entry("hash-stale", stale_path)
+
+    summary = await scanner._reconcile_cache()
+
+    assert stale_path not in {item["file_path"] for item in scanner._cache.raw_data}
+    assert scanner._hash_index.get_path("hash-stale") is None
+    assert summary["removed"] == 1
 
 
 @pytest.mark.asyncio
@@ -1471,6 +1644,27 @@ async def test_bulk_delete_merge_failure_falls_back_to_batch_ids(
         if f.is_file() and f.name != "manifest.json"
     ]
     assert sorted(staged_files) == ["one.txt", "two.txt"]
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_resets_cancellation_from_an_earlier_operation(tmp_path: Path):
+    """A new delete must not inherit an earlier operation's cancellation flag."""
+    root = tmp_path / "loras"
+    root.mkdir()
+    first = root / "one.txt"
+    first.write_text("one", encoding="utf-8")
+    second = root / "two.txt"
+    second.write_text("two", encoding="utf-8")
+    scanner = _make_bulk_scanner(root, [first, second])
+    scanner.cancel_task()
+
+    result = await scanner.bulk_delete_models([str(first), str(second)])
+
+    assert result["success"] is True
+    assert result["status"] == "success"
+    assert result["total_deleted"] == 2
+    assert not first.exists()
+    assert not second.exists()
 
 
 @pytest.mark.asyncio
@@ -3550,3 +3744,377 @@ async def test_on_library_changed_schedules_refreeze_after_reinit(tmp_path: Path
     await asyncio.sleep(0)
 
     assert calls == [("init", True), ("freeze", "dummy library change")]
+
+
+class PluginScanner(ModelScanner):
+    """Keeps the production ``_process_model_file`` (DummyScanner overrides it)."""
+
+    def __init__(self, root: Path):
+        self._root = str(root)
+        super().__init__(
+            model_type="dummy",
+            model_class=LoraMetadata,
+            file_extensions={".safetensors"},
+            hash_index=ModelHashIndex(),
+        )
+
+    def get_model_roots(self) -> List[str]:
+        return [self._root]
+
+
+@pytest.mark.asyncio
+async def test_process_model_file_skips_zero_byte_files(tmp_path: Path):
+    """An empty model file must stay unmanaged: no sidecar, no cache entry.
+
+    Regression test for issue #1162 — hashing it would store the empty-string
+    SHA256 placeholder, which every unread file shares.
+    """
+    scanner = PluginScanner(tmp_path)
+    empty_file = tmp_path / "Emilia(RE0).safetensors"
+    empty_file.write_bytes(b"")
+
+    assert await scanner._process_model_file(str(empty_file), str(tmp_path)) is None
+    assert not Path(get_metadata_path(str(empty_file))).exists()
+
+
+@pytest.mark.asyncio
+async def test_process_model_file_still_accepts_non_empty_files(tmp_path: Path):
+    """Guard against over-skipping: a file with content is processed normally."""
+    scanner = PluginScanner(tmp_path)
+    model_file = tmp_path / "model.safetensors"
+    model_file.write_bytes(b"x" * 64)
+
+    result = await scanner._process_model_file(str(model_file), str(tmp_path))
+
+    assert result is not None
+    assert len(result["sha256"]) == 64
+    assert Path(get_metadata_path(str(model_file))).exists()
+
+
+@pytest.mark.asyncio
+async def test_process_model_file_rehashes_the_empty_file_placeholder(tmp_path: Path):
+    """A sidecar poisoned with the empty-string hash heals during the scan.
+
+    Regression test for issue #1162: existing libraries must recover without
+    the user re-clicking "Verify Hashes" on every duplicate group.
+    """
+    import hashlib
+
+    from py.utils.constants import EMPTY_HASH_SHA256
+    from py.utils.metadata_manager import MetadataManager
+
+    scanner = PluginScanner(tmp_path)
+    model_file = tmp_path / "model.safetensors"
+    content = b"real model bytes"
+    model_file.write_bytes(content)
+    expected = hashlib.sha256(content).hexdigest()
+
+    metadata = await MetadataManager.create_default_metadata(str(model_file))
+    assert metadata is not None and metadata.sha256 == expected
+    sidecar = Path(get_metadata_path(str(model_file)))
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    payload["sha256"] = EMPTY_HASH_SHA256
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = await scanner._process_model_file(str(model_file), str(tmp_path))
+
+    assert result is not None
+    assert result["sha256"] == expected
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["sha256"] == expected
+
+
+@pytest.mark.asyncio
+async def test_process_model_file_keeps_a_zero_byte_placeholder_on_empty_files(
+    tmp_path: Path,
+):
+    """An empty file stays unmanaged instead of being "repaired" to the placeholder."""
+    from py.utils.constants import EMPTY_HASH_SHA256
+    from py.utils.metadata_manager import MetadataManager
+
+    scanner = PluginScanner(tmp_path)
+    model_file = tmp_path / "empty.safetensors"
+    model_file.write_bytes(b"")
+    sidecar = Path(get_metadata_path(str(model_file)))
+    sidecar.write_text(json.dumps({"sha256": EMPTY_HASH_SHA256}), encoding="utf-8")
+
+    assert await scanner._process_model_file(str(model_file), str(tmp_path)) is None
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["sha256"] == EMPTY_HASH_SHA256
+
+
+async def test_add_model_to_cache_slims_civitai_payload(tmp_path: Path, monkeypatch):
+    """Downloaded/imported entries must match the slim scan-path shape.
+
+    The full source payload (images, files, description, ...) stays with the
+    caller; the cache keeps only the frequently used keys, and license flags
+    are derived before slimming drops the model-level license fields
+    (issue #1161).
+    """
+    scanner = DummyScanner(tmp_path)
+    scanner._cache = ModelCache(raw_data=[], folders=[])
+    scheduled: List[str] = []
+    monkeypatch.setattr(
+        model_scanner, "schedule_refreeze", lambda reason: scheduled.append(reason)
+    )
+
+    full_payload = {
+        "id": 123,
+        "modelId": 456,
+        "name": "v1",
+        "publishedAt": "2024-01-02T03:04:05Z",
+        "creator": {"username": "alice", "image": "avatar.png"},
+        "trainedWords": ["trigger"],
+        "model": {
+            "type": "LORA",
+            "allowNoCredit": True,
+            "allowCommercialUse": ["Image"],
+            "description": "long text",
+        },
+        "images": [{"url": "u", "meta": {"prompt": "p"}}],
+        "files": [{"name": "f"}],
+        "stats": {"downloadCount": 1},
+    }
+    metadata = {
+        "file_path": "x.txt",
+        "folder": "",
+        "sha256": "abc",
+        "tags": [],
+        "civitai": full_payload,
+    }
+
+    ok = await scanner.add_model_to_cache(metadata, "")
+
+    assert ok is True
+    entry = scanner._cache.raw_data[0]
+    assert entry["civitai"] == {
+        "id": 123,
+        "modelId": 456,
+        "name": "v1",
+        "publishedAt": "2024-01-02T03:04:05Z",
+        "creator": {"username": "alice", "image": "avatar.png"},
+        "trainedWords": ["trigger"],
+        "model": {"type": "LORA"},
+    }
+    assert entry["license_flags"] == build_license_flags(
+        {"allowNoCredit": True, "allowCommercialUse": ["Image"]}
+    )
+    # The caller's dict keeps the full payload for downstream use
+    # (e.g. the filename-template flow).
+    assert "images" in metadata["civitai"]
+    assert scheduled == ["dummy model added to cache"]
+
+
+async def test_update_single_model_cache_schedules_refreeze(tmp_path: Path, monkeypatch):
+    scanner = DummyScanner(tmp_path)
+    scanner._cache = ModelCache(
+        raw_data=[
+            {
+                "file_path": "old.txt",
+                "folder": "",
+                "sha256": "abc",
+                "tags": [],
+                "model_name": "m",
+                "file_name": "old",
+            }
+        ],
+        folders=[],
+    )
+    scheduled: List[str] = []
+    monkeypatch.setattr(
+        model_scanner, "schedule_refreeze", lambda reason: scheduled.append(reason)
+    )
+
+    result = await scanner.update_single_model_cache(
+        "old.txt",
+        "old.txt",
+        {"file_path": "old.txt", "sha256": "abc", "tags": [], "model_name": "m"},
+    )
+
+    assert result
+    assert "dummy cache update" in scheduled
+
+
+async def test_published_at_backfill_is_lazy_and_persisted_once(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LORA_MANAGER_DISABLE_PERSISTENT_CACHE", "0")
+    scanner = DummyScanner(tmp_path)
+    store = PersistentModelCache(db_path=str(tmp_path / "cache.sqlite"))
+    scanner._persistent_cache = store
+
+    missing_path = (tmp_path / "missing.txt").as_posix()
+    existing_path = (tmp_path / "existing.txt").as_posix()
+    for file_path, published_at in (
+        (missing_path, "2024-01-02T03:04:05Z"),
+        (existing_path, "2025-01-01T00:00:00Z"),
+    ):
+        metadata_path = Path(get_metadata_path(file_path))
+        metadata_path.write_text(
+            json.dumps({"civitai": {"publishedAt": published_at}}),
+            encoding="utf-8",
+        )
+
+    scanner._cache = ModelCache(
+        raw_data=[
+            {
+                "file_path": missing_path,
+                "file_name": "missing",
+                "model_name": "Missing",
+                "folder": "",
+                "sha256": "hash-missing",
+                "tags": [],
+                "civitai": {"id": 1},
+            },
+            {
+                "file_path": existing_path,
+                "file_name": "existing",
+                "model_name": "Existing",
+                "folder": "",
+                "sha256": "hash-existing",
+                "tags": [],
+                "civitai": {"id": 2, "publishedAt": "2023-01-01T00:00:00Z"},
+            },
+        ],
+        folders=[],
+    )
+
+    async def no_history_sync(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(scanner, "_sync_download_history", no_history_sync)
+
+    updated = await scanner.ensure_published_at_backfill()
+
+    assert updated == 1
+    assert scanner._cache.raw_data[0]["civitai"]["publishedAt"] == "2024-01-02T03:04:05Z"
+    assert scanner._cache.raw_data[1]["civitai"]["publishedAt"] == "2023-01-01T00:00:00Z"
+    persisted = store.load_cache("dummy")
+    assert persisted is not None
+    persisted_dates = {
+        item["file_path"]: item["civitai"]["publishedAt"]
+        for item in persisted.raw_data
+    }
+    assert persisted_dates == {
+        missing_path: "2024-01-02T03:04:05Z",
+        existing_path: "2023-01-01T00:00:00Z",
+    }
+    # Both sidecars yielded a date, so nothing is memoized as a negative.
+    assert store.load_published_at_probe_paths("dummy") == set()
+
+    def unexpected_probe(_paths):
+        raise AssertionError("backfill should only read sidecars once per process")
+
+    monkeypatch.setattr(scanner, "_probe_published_at_chunk", unexpected_probe)
+    assert await scanner.ensure_published_at_backfill() == 0
+
+
+async def test_published_at_backfill_memoizes_sidecars_without_dates(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setenv("LORA_MANAGER_DISABLE_PERSISTENT_CACHE", "0")
+    store = PersistentModelCache(db_path=str(tmp_path / "cache.sqlite"))
+
+    first_path = (tmp_path / "first.txt").as_posix()
+    second_path = (tmp_path / "second.txt").as_posix()
+    # first has a sidecar without a publication date; second has no sidecar.
+    Path(get_metadata_path(first_path)).write_text(
+        json.dumps({"civitai": {"id": 7}}), encoding="utf-8"
+    )
+
+    def build_cache() -> ModelCache:
+        return ModelCache(
+            raw_data=[
+                {
+                    "file_path": first_path,
+                    "file_name": "first",
+                    "model_name": "First",
+                    "folder": "",
+                    "sha256": "hash-first",
+                    "tags": [],
+                    "civitai": {"id": 7},
+                },
+                {
+                    "file_path": second_path,
+                    "file_name": "second",
+                    "model_name": "Second",
+                    "folder": "",
+                    "sha256": "hash-second",
+                    "tags": [],
+                    "civitai": {"id": 8},
+                },
+            ],
+            folders=[],
+        )
+
+    async def no_history_sync(*_args, **_kwargs):
+        return None
+
+    scanner = DummyScanner(tmp_path)
+    scanner._persistent_cache = store
+    scanner._cache = build_cache()
+    monkeypatch.setattr(scanner, "_sync_download_history", no_history_sync)
+
+    assert await scanner.ensure_published_at_backfill() == 0
+    assert store.load_published_at_probe_paths("dummy") == {first_path, second_path}
+
+    # A fresh process (new scanner, same persistent cache) must not read the
+    # sidecars again: both were probed and carry no publication date.
+    restarted = DummyScanner(tmp_path)
+    restarted._persistent_cache = store
+    restarted._cache = build_cache()
+    monkeypatch.setattr(restarted, "_sync_download_history", no_history_sync)
+
+    def unexpected_probe(_paths):
+        raise AssertionError("probed sidecars must not be read again after a restart")
+
+    monkeypatch.setattr(restarted, "_probe_published_at_chunk", unexpected_probe)
+    assert await restarted.ensure_published_at_backfill() == 0
+
+
+async def test_published_at_backfill_resumes_after_time_budget(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setenv("LORA_MANAGER_DISABLE_PERSISTENT_CACHE", "0")
+    store = PersistentModelCache(db_path=str(tmp_path / "cache.sqlite"))
+
+    paths = [(tmp_path / f"m{i}.txt").as_posix() for i in range(3)]
+    for path in paths:
+        Path(get_metadata_path(path)).write_text(
+            json.dumps({"civitai": {"id": 1}}), encoding="utf-8"
+        )
+
+    scanner = DummyScanner(tmp_path)
+    scanner._persistent_cache = store
+    scanner._cache = ModelCache(
+        raw_data=[
+            {
+                "file_path": path,
+                "file_name": Path(path).name,
+                "model_name": Path(path).stem,
+                "folder": "",
+                "sha256": f"hash-{index}",
+                "tags": [],
+                "civitai": {"id": index},
+            }
+            for index, path in enumerate(paths)
+        ],
+        folders=[],
+    )
+
+    async def no_history_sync(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(scanner, "_sync_download_history", no_history_sync)
+    # One probe per pass and an already-spent budget: every pass stops after a
+    # single batch, so the backlog must drain across successive calls.
+    monkeypatch.setattr(model_scanner, "PUBLISHED_AT_PROBE_BATCH_SIZE", 1)
+    monkeypatch.setattr(model_scanner, "PUBLISHED_AT_PROBE_TIME_BUDGET", 0.0)
+
+    assert await scanner.ensure_published_at_backfill() == 0
+    assert scanner._published_at_backfill_done is False
+    assert store.load_published_at_probe_paths("dummy") == {paths[0]}
+
+    assert await scanner.ensure_published_at_backfill() == 0
+    assert scanner._published_at_backfill_done is False
+    assert store.load_published_at_probe_paths("dummy") == {paths[0], paths[1]}
+
+    assert await scanner.ensure_published_at_backfill() == 0
+    assert scanner._published_at_backfill_done is True
+    assert store.load_published_at_probe_paths("dummy") == set(paths)

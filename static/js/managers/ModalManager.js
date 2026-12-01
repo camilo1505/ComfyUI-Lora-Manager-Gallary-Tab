@@ -194,18 +194,6 @@ export class ModalManager {
                 }
             });
         }
-
-        // Add modelDuplicateDeleteModal registration
-        const modelDuplicateDeleteModal = document.getElementById('modelDuplicateDeleteModal');
-        if (modelDuplicateDeleteModal) {
-            this.registerModal('modelDuplicateDeleteModal', {
-                element: modelDuplicateDeleteModal,
-                onClose: () => {
-                    this.getModal('modelDuplicateDeleteModal').element.classList.remove('show');
-                    document.body.classList.remove('modal-open');
-                }
-            });
-        }
         
         // Add clearCacheModal registration
         const clearCacheModal = document.getElementById('clearCacheModal');
@@ -238,6 +226,18 @@ export class ModalManager {
                 element: checkUpdatesConfirmModal,
                 onClose: () => {
                     this.getModal('checkUpdatesConfirmModal').element.classList.remove('show');
+                    document.body.classList.remove('modal-open');
+                }
+            });
+        }
+
+        // Add confirmationModal registration (generic JS-driven confirmation)
+        const confirmationModal = document.getElementById('confirmationModal');
+        if (confirmationModal) {
+            this.registerModal('confirmationModal', {
+                element: confirmationModal,
+                onClose: () => {
+                    this.getModal('confirmationModal').element.classList.remove('show');
                     document.body.classList.remove('modal-open');
                 }
             });
@@ -449,10 +449,10 @@ export class ModalManager {
           id === "deleteModal" ||
           id === "excludeModal" ||
           id === "duplicateDeleteModal" ||
-          id === "modelDuplicateDeleteModal" ||
           id === "clearCacheModal" ||
           id === "bulkDeleteModal" ||
           id === "checkUpdatesConfirmModal" ||
+          id === "confirmationModal" ||
           id === "deleteFolderModal" ||
           id === "resolveFilenameConflictsModal"
         ) {

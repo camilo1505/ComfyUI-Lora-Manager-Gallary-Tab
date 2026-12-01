@@ -28,6 +28,10 @@ const LORA_INFO_WIDGET_MIN_WIDTH = 300
 const LORA_INFO_WIDGET_MIN_HEIGHT = 200
 const AUTOCOMPLETE_TEXT_WIDGET_MIN_HEIGHT = 60
 const AUTOCOMPLETE_TEXT_WIDGET_MAX_HEIGHT = 100
+// Canvas mode: visible gap between the search box and the LoRA list. ComfyUI's
+// DOM widget overlay normally leaves 2 * margin (20px) between adjacent DOM
+// widgets, which is too loose for this composite pair.
+const AUTOCOMPLETE_TEXT_WIDGET_CANVAS_GAP = 8
 // Per-modelType min size hints for node initial sizing.
 // These are returned from the factory so ComfyUI's _initialMinSize mechanism
 // gives the node a sensible default width (and height for prompt/embeddings).
@@ -44,9 +48,11 @@ import { app } from '../../../scripts/app.js'
 // @ts-ignore - ComfyUI external module
 import { api } from '../../../scripts/api.js'
 // @ts-ignore
-import { getPoolConfigFromConnectedNode, getActiveLorasFromNode, updateConnectedTriggerWords, updateDownstreamLoaders } from '../../web/comfyui/utils.js'
+import { getPoolConfigFromConnectedNode, getActiveLorasFromNode, updateConnectedTriggerWords, updateDownstreamLoaders, syncTriggerWordsForChain, installTriggerWordConnectionSync } from '../../web/comfyui/utils.js'
 // @ts-ignore
 import { stripAutocompleteMetadataFromPromptResult } from '../../web/comfyui/autocomplete.js'
+// @ts-ignore
+import { ensureLmStyles } from '../../web/comfyui/lm_styles_loader.js'
 
 // Strip the autocomplete lastAccepted boundary from exported workflows.
 // lastAccepted carries old prompt text (insertedText/textSnapshot) and is
@@ -56,6 +62,10 @@ import { stripAutocompleteMetadataFromPromptResult } from '../../web/comfyui/aut
 // are intentionally left untouched so cross-session caret continuity is kept.
 // Post-processing the resolved result avoids any window/race with
 // change-tracker or copy/paste serialization of live state.
+// Vue widgets consume the shared --lm-* theme tokens, so the token layer and
+// widget stylesheet must be present before the first widget mounts.
+ensureLmStyles()
+
 const originalGraphToPrompt = app.graphToPrompt.bind(app)
 app.graphToPrompt = async (...args: unknown[]) => {
   const result = await originalGraphToPrompt(...args)
@@ -97,6 +107,37 @@ function forwardMiddleMouseToCanvas(container: HTMLElement) {
 const vueApps = new Map<number | string, VueApp>()
 let autocompleteTextWidgetInstanceId = 0
 
+/** Whether ComfyUI currently renders nodes with the Vue node renderer. */
+function isVueNodesMode(): boolean {
+  const enabled = app.ui?.settings?.getSettingValue?.('Comfy.VueNodes.Enabled')
+  if (typeof enabled === 'boolean') return enabled
+  return typeof LiteGraph !== 'undefined' && LiteGraph.vueNodesMode === true
+}
+
+/**
+ * Tag an LM widget container with the classes that resolve the LM theme
+ * tokens (web/comfyui/lm_theme.css).
+ *
+ * `lm-vue-node` selects the token family the built-in widgets use in that
+ * renderer, so an LM widget always matches its neighbours: the canvas
+ * widget palette (--comfy-input-bg) in canvas mode, the component node
+ * palette (--component-node-widget-background) in Vue node mode.
+ */
+function applyWidgetThemeClasses(container: HTMLElement): void {
+  container.classList.add('lm-widget-root')
+  container.classList.toggle('lm-vue-node', isVueNodesMode())
+}
+
+// Keep every mounted LM widget in sync when the renderer is switched at
+// runtime. One document-level listener for all widgets avoids per-node
+// listener bookkeeping (containers are removed together with their node).
+document.addEventListener('lora-manager:vue-mode-change', (event) => {
+  const isVueNodes = Boolean((event as CustomEvent).detail?.isVueDomMode)
+  for (const el of document.querySelectorAll<HTMLElement>('.lm-widget-root')) {
+    el.classList.toggle('lm-vue-node', isVueNodes)
+  }
+})
+
 export function createAutocompleteTextWidgetInstanceId() {
   autocompleteTextWidgetInstanceId += 1
   return autocompleteTextWidgetInstanceId
@@ -112,6 +153,7 @@ function createLoraPoolWidget(node) {
   container.style.flexDirection = 'column'
   container.style.overflow = 'hidden'
 
+  applyWidgetThemeClasses(container)
   forwardMiddleMouseToCanvas(container)
 
   let internalValue: LoraPoolConfig | undefined
@@ -184,6 +226,7 @@ function createLoraRandomizerWidget(node) {
   container.style.flexDirection = 'column'
   container.style.overflow = 'hidden'
 
+  applyWidgetThemeClasses(container)
   forwardMiddleMouseToCanvas(container)
 
   // Initialize with default config to avoid sending undefined/empty string to backend
@@ -240,7 +283,8 @@ function createLoraRandomizerWidget(node) {
   const vueApp = createApp(LoraRandomizerWidget, {
     widget,
     node,
-    api
+    api,
+    syncTriggerWords: syncTriggerWordsForChain
   })
 
   vueApp.use(PrimeVue, {
@@ -280,6 +324,7 @@ function createLoraCyclerWidget(node) {
   container.style.flexDirection = 'column'
   container.style.overflow = 'hidden'
 
+  applyWidgetThemeClasses(container)
   forwardMiddleMouseToCanvas(container)
 
   const defaultConfig: CyclerConfig = {
@@ -333,7 +378,10 @@ function createLoraCyclerWidget(node) {
   const vueApp = createApp(LoraCyclerWidget, {
     widget,
     node,
-    api
+    api,
+    // The widget caches the next LoRA after an execution; push that pick to the
+    // downstream TriggerWord Toggle nodes once the display has moved.
+    syncTriggerWords: syncTriggerWordsForChain
   })
 
   vueApp.use(PrimeVue, {
@@ -373,6 +421,7 @@ function createJsonDisplayWidget(node) {
   container.style.flexDirection = 'column'
   container.style.overflow = 'hidden'
 
+  applyWidgetThemeClasses(container)
   forwardMiddleMouseToCanvas(container)
 
   let internalValue: Record<string, unknown> | undefined
@@ -583,19 +632,30 @@ function applyAutocompleteTextLayoutFix(
   _container: HTMLElement | undefined,
   isVueMode: boolean
 ): void {
-  // In Vue rendering mode the WidgetDOM wrapper handles sizing, so we
-  // only provide a computeSize hint and leave the container unconstrained.
-  // In canvas mode we clear all custom sizing so LiteGraph's default
-  // widget-area layout takes over.  Neither path sets a hard max-height;
-  // the textarea can grow freely (e.g. in app mode where
-  // [&_textarea]:resize-y applies).
+  // In Vue rendering mode the WidgetDOM wrapper handles sizing, so we only
+  // provide a fixed computeSize hint and leave the container unconstrained.
+  // In canvas mode LiteGraph lays DOM widgets out from
+  // computeLayoutSize()/computeSize(), and the DOM overlay renders the
+  // element at (computedHeight - 2 * margin).  Adjacent widgets therefore
+  // normally get a 2 * margin (20px) gap; the search box and the LoRA list
+  // are one composite, so reserve only the tighter canvas gap instead:
+  // allocate elementHeight + gap (68px).  The element keeps its 60px
+  // min-height, so it overflows the 48px wrapper into its bottom margin and
+  // leaves exactly the requested, constant gap to the LoRA list.  Neither
+  // path sets a hard max-height, so the textarea can still grow freely in
+  // app mode where [&_textarea]:resize-y applies.
   if (isVueMode) {
     ;(widget as any).computeLayoutSize = undefined
     widget.computeSize = (width?: number) =>
       [width ?? 200, AUTOCOMPLETE_TEXT_WIDGET_MAX_HEIGHT - 4]
   } else {
-    delete (widget as any).computeLayoutSize
-    delete (widget as any).computeSize
+    // computeLayoutSize() lives on DOMWidgetImpl.prototype, so `delete`
+    // cannot remove it: shadow it with an own property instead.
+    const layoutHeight =
+      AUTOCOMPLETE_TEXT_WIDGET_MIN_HEIGHT + AUTOCOMPLETE_TEXT_WIDGET_CANVAS_GAP
+    ;(widget as any).computeLayoutSize = undefined
+    // _arrangeWidgets() adds 4px to each computeSize() height.
+    widget.computeSize = (width?: number) => [width ?? 200, layoutHeight - 4]
   }
 }
 
@@ -679,6 +739,7 @@ function createLoraInfoWidget(node: any) {
   container.style.flexDirection = 'column'
   container.style.overflow = 'hidden'
 
+  applyWidgetThemeClasses(container)
   forwardMiddleMouseToCanvas(container)
 
   let internalValue: { name?: string; notes?: string; filePath?: string; activeTab?: string } | undefined
@@ -770,6 +831,7 @@ function createAutocompleteTextWidgetFactory(
     container.style.display = 'flex'
     container.style.flexDirection = 'column'
     container.style.overflow = 'hidden'
+    applyWidgetThemeClasses(container)
     forwardMiddleMouseToCanvas(container)
   }
 
@@ -962,6 +1024,8 @@ app.registerExtension({
 
     // Register mode change handlers for LORA_STACK chain nodes
     if (LORA_CHAIN_NODE_TYPES.includes(comfyClass)) {
+      installTriggerWordConnectionSync(nodeType);
+
       const originalOnNodeCreated = nodeType.prototype.onNodeCreated
 
       nodeType.prototype.onNodeCreated = function () {

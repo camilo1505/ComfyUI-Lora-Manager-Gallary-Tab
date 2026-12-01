@@ -6,7 +6,12 @@ import pytest
 
 from py.services.connectivity_guard import OFFLINE_COOLDOWN_ERROR, OFFLINE_FRIENDLY_MESSAGE
 from py.services.errors import MetadataPersistError, RateLimitError
-from py.services.metadata_sync_service import MetadataSyncService, _merge_ordered_unique
+from py.utils.constants import EMPTY_HASH_SHA256
+from py.services.metadata_sync_service import (
+    MetadataSyncService,
+    _merge_ordered_unique,
+    normalize_creator_updates,
+)
 
 
 class DummySettings:
@@ -1154,3 +1159,511 @@ async def test_fetch_and_update_model_keeps_sqlite_last_resort_after_civarchive_
     civarchive_provider.get_model_by_hash.assert_awaited_once()
     sqlite_provider.get_model_by_hash.assert_awaited_once()
     assert model_data["metadata_source"] == "archive_db"
+
+
+# ---------------------------------------------------------------------------
+# Empty-file SHA256 placeholder (issue #1162)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_fetch_rehashes_the_empty_file_placeholder_before_lookup(tmp_path):
+    """A stored hash of zero bytes must be replaced before any provider runs."""
+    import hashlib
+
+    helpers = build_service()
+    helpers.default_provider.get_model_by_hash.return_value = (None, "Model not found")
+
+    model_path = tmp_path / "Emilia(RE0).safetensors"
+    model_path.write_bytes(b"real model bytes")
+    expected = hashlib.sha256(b"real model bytes").hexdigest()
+    model_data: Dict[str, Any] = {
+        "model_name": "Emilia",
+        "folder": "root",
+        "file_path": str(model_path),
+        "sha256": EMPTY_HASH_SHA256,
+    }
+    update_cache = AsyncMock(return_value=True)
+
+    ok, error = await helpers.service.fetch_and_update_model(
+        sha256=EMPTY_HASH_SHA256,
+        file_path=str(model_path),
+        model_data=model_data,
+        update_cache_func=update_cache,
+    )
+
+    assert ok is False and error is not None  # not found, but the hash was repaired
+    assert model_data["sha256"] == expected
+    assert model_data["hash_status"] == "completed"
+    helpers.default_provider.get_model_by_hash.assert_awaited_once_with(expected)
+    saved_payload = helpers.metadata_manager.save_metadata.await_args.args[1]
+    assert saved_payload["sha256"] == expected
+    assert "folder" not in saved_payload
+    # Once for the repaired hash, once for the not-found bookkeeping.
+    assert update_cache.await_count == 2
+    assert update_cache.await_args_list[0].args[2]["sha256"] == expected
+
+
+@pytest.mark.asyncio
+async def test_fetch_refuses_to_look_up_an_empty_file(tmp_path):
+    """Zero-byte models cannot be identified: no provider request is made."""
+    helpers = build_service()
+    model_path = tmp_path / "broken.safetensors"
+    model_path.write_bytes(b"")
+    model_data: Dict[str, Any] = {"file_path": str(model_path), "sha256": EMPTY_HASH_SHA256}
+    update_cache = AsyncMock(return_value=True)
+
+    ok, error = await helpers.service.fetch_and_update_model(
+        sha256=EMPTY_HASH_SHA256,
+        file_path=str(model_path),
+        model_data=model_data,
+        update_cache_func=update_cache,
+    )
+
+    assert ok is False
+    assert "empty" in (error or "").lower()
+    helpers.default_provider.get_model_by_hash.assert_not_awaited()
+    update_cache.assert_not_awaited()
+    assert "civitai_deleted" not in model_data
+
+
+@pytest.mark.asyncio
+async def test_fetch_reports_a_missing_model_file_for_the_placeholder(tmp_path):
+    helpers = build_service()
+    model_data: Dict[str, Any] = {"file_path": str(tmp_path / "gone.safetensors")}
+
+    ok, error = await helpers.service.fetch_and_update_model(
+        sha256=EMPTY_HASH_SHA256,
+        file_path=str(tmp_path / "gone.safetensors"),
+        model_data=model_data,
+        update_cache_func=AsyncMock(return_value=True),
+    )
+
+    assert ok is False
+    assert "not found" in (error or "").lower()
+    helpers.default_provider.get_model_by_hash.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_foreign_source_link_skipped_for_the_empty_hash_placeholder():
+    """No repository gets linked for a hash that identifies no file (#1162)."""
+    helpers = build_service()
+
+    linked = await helpers.service._try_link_foreign_source(
+        sha256=EMPTY_HASH_SHA256,
+        file_path="/tmp/Emilia(RE0).safetensors",
+        model_data={"file_path": "/tmp/Emilia(RE0).safetensors"},
+        update_cache_func=AsyncMock(return_value=True),
+    )
+
+    assert linked is False
+    helpers.provider_selector.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_relink_without_a_sidecar_rebuilds_the_required_local_fields(tmp_path):
+    """Relinking after a manual sidecar deletion must write a parseable sidecar.
+
+    Regression test for issue #1162: relinking from ``{}`` used to persist only
+    the remote fields, so the next startup logged
+    ``LoraMetadata.__init__() missing N required positional arguments`` and the
+    scanner skipped the model forever.
+    """
+    import hashlib
+
+    from py.utils.models import LoraMetadata
+
+    provider = SimpleNamespace(
+        get_model_by_hash=AsyncMock(),
+        get_model_version=AsyncMock(
+            return_value={
+                "files": [
+                    {"primary": True, "type": "Model", "hashes": {"SHA256": "ABCDEF"}}
+                ],
+                "model": {"name": "Remote"},
+                "images": [],
+            }
+        ),
+    )
+    helpers = build_service(default_provider=provider)
+    model_path = tmp_path / "Emilia(RE0).safetensors"
+    content = b"real model bytes"
+    model_path.write_bytes(content)
+
+    result = await helpers.service.relink_metadata(
+        file_path=str(model_path),
+        metadata={},
+        model_id=1,
+        model_version_id=2,
+    )
+
+    parsed = LoraMetadata.from_dict(result)  # raises when a field is missing
+    assert parsed.file_name == "Emilia(RE0)"
+    assert parsed.file_path.endswith("Emilia(RE0).safetensors")
+    assert parsed.size == len(content)
+    assert parsed.sha256 == hashlib.sha256(content).hexdigest()
+    assert parsed.model_name == "Remote"
+    assert parsed.preview_url == ""
+
+
+@pytest.mark.asyncio
+async def test_relink_keeps_the_existing_payload_values(tmp_path):
+    """A healthy sidecar is not rewritten from disk facts alone."""
+    provider = SimpleNamespace(
+        get_model_by_hash=AsyncMock(),
+        get_model_version=AsyncMock(
+            return_value={
+                "files": [
+                    {"primary": True, "type": "Model", "hashes": {"SHA256": "ABCDEF"}}
+                ],
+                "model": {"name": "Remote"},
+                "images": [],
+            }
+        ),
+    )
+    helpers = build_service(default_provider=provider)
+    model_path = tmp_path / "model.safetensors"
+    model_path.write_bytes(b"real model bytes")
+
+    result = await helpers.service.relink_metadata(
+        file_path=str(model_path),
+        metadata={"file_path": str(model_path), "model_name": "Local", "sha256": "original"},
+        model_id=1,
+        model_version_id=2,
+    )
+
+    assert result["sha256"] == "original"
+    assert result["model_name"] == "Remote"
+
+
+@pytest.mark.asyncio
+async def test_relink_keeps_the_caller_location_sub_type(tmp_path):
+    """The caller's location-derived sub_type wins over sidecar data.
+
+    Relinking rebuilds the payload from the sidecar. The route handler injects
+    the sub_type resolved from the model's root, so a stale sidecar (or one
+    seeded with CivitAI's own "Checkpoint" model type for a UNet-only file)
+    cannot flip a diffusion model to a checkpoint.
+    """
+    provider = SimpleNamespace(
+        get_model_by_hash=AsyncMock(),
+        get_model_version=AsyncMock(
+            return_value={
+                "files": [
+                    {"primary": True, "type": "Model", "hashes": {"SHA256": "ABCDEF"}}
+                ],
+                "model": {"name": "Remote", "type": "Checkpoint"},
+                "images": [],
+            }
+        ),
+    )
+    helpers = build_service(default_provider=provider)
+    model_path = tmp_path / "model.safetensors"
+    model_path.write_bytes(b"real model bytes")
+
+    result = await helpers.service.relink_metadata(
+        file_path=str(model_path),
+        metadata={
+            "file_path": str(model_path),
+            "sub_type": "diffusion_model",
+        },
+        model_id=1,
+        model_version_id=2,
+    )
+
+    assert result["sub_type"] == "diffusion_model"
+    saved_payload = helpers.metadata_manager.save_metadata.await_args.args[1]
+    assert saved_payload["sub_type"] == "diffusion_model"
+
+
+def test_normalize_creator_updates_marks_manual_and_canonicalizes_whitespace() -> None:
+    updates = {
+        "civitai": {
+            "creator": {
+                "username": "  @Lykon  ",
+                "image": " https://example.com/avatar.png ",
+                "unexpected": "drop me",
+            }
+        },
+        "tags": ["style"],
+    }
+
+    normalized = normalize_creator_updates(updates)
+
+    assert normalized["civitai"]["creator"] == {
+        "username": "Lykon",
+        "image": "https://example.com/avatar.png",
+        "source": "manual",
+    }
+    assert normalized["tags"] == ["style"]
+    # The caller's nested payload is not mutated.
+    assert updates["civitai"]["creator"]["username"] == "  @Lykon  "
+
+
+def test_normalize_creator_updates_accepts_unicode_and_collapses_spaces() -> None:
+    normalized = normalize_creator_updates(
+        {"civitai": {"creator": {"username": "  miao\n  ai  "}}}
+    )
+    assert normalized["civitai"]["creator"]["username"] == "miao ai"
+    assert normalized["civitai"]["creator"]["source"] == "manual"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"civitai": "not-an-object"},
+        {"civitai": {"creator": "not-an-object"}},
+        {"civitai": {"creator": {"username": 123}}},
+        {"civitai": {"creator": {"username": "   "}}},
+        {"civitai": {"creator": {"username": "@@@"}}},
+        {"civitai": {"creator": {"username": "x" * 65}}},
+        {"civitai": {"creator": {"username": "bad\x00name"}}},
+    ],
+)
+def test_normalize_creator_updates_rejects_invalid_payloads(payload) -> None:
+    with pytest.raises(ValueError):
+        normalize_creator_updates(payload)
+
+
+@pytest.mark.asyncio
+async def test_save_metadata_updates_removes_creator_on_null() -> None:
+    helpers = build_service()
+    metadata = {
+        "civitai": {
+            "id": 1,
+            "creator": {"username": "Lykon", "source": "civitai"},
+        },
+        "tags": ["old"],
+    }
+
+    updated = await helpers.service.save_metadata_updates(
+        file_path="path/to/model.safetensors",
+        updates={"civitai": {"creator": None}},
+        metadata_loader=AsyncMock(return_value=metadata),
+        update_cache=AsyncMock(return_value=True),
+    )
+
+    assert updated["civitai"]["id"] == 1
+    assert "creator" not in updated["civitai"]
+    saved_payload = helpers.metadata_manager.save_metadata.await_args.args[1]
+    assert "creator" not in saved_payload["civitai"]
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_preserves_manual_creator() -> None:
+    helpers = build_service()
+    manual_creator = {
+        "username": "local_artist",
+        "image": None,
+        "source": "manual",
+    }
+    local = {
+        "civitai": {"creator": manual_creator, "trainedWords": ["alpha"]},
+        "model_name": "Local",
+    }
+    remote = {
+        "source": "api",
+        "files": [{"id": 1}],
+        "images": ["img"],
+        "trainedWords": ["beta"],
+        "model": {
+            "name": "Remote Model",
+            "creator": {"username": "Lykon", "image": "https://example.com/a.png"},
+        },
+        "baseModel": "sdxl",
+    }
+
+    result = await helpers.service.update_model_metadata(
+        "path/to/model.metadata.json",
+        local,
+        remote,
+        helpers.default_provider,
+    )
+
+    assert result["civitai"]["creator"] == manual_creator
+    assert result["model_name"] == "Remote Model"
+
+
+# ---------------------------------------------------------------------------
+# Quantization provenance: relink/refresh recompute and manual overrides
+# ---------------------------------------------------------------------------
+
+
+def _quantization_remote(fp: str, sha: str) -> Dict[str, Any]:
+    return {
+        "source": "api",
+        "files": [
+            {
+                "name": "model.safetensors",
+                "hashes": {"SHA256": sha.upper()},
+                "metadata": {"fp": fp},
+            }
+        ],
+        "images": ["img"],
+        "model": {"name": "Remote Model"},
+        "baseModel": "sdxl",
+    }
+
+
+def _quantization_local(tmp_path, fp: str, **overrides) -> Dict[str, Any]:
+    content = b"fake weights - content detection is inconclusive"
+    model_file = tmp_path / "model.safetensors"
+    model_file.write_bytes(content)
+    import hashlib
+
+    sha = hashlib.sha256(content).hexdigest()
+    local = {
+        "file_path": str(model_file).replace("\\", "/"),
+        "sha256": sha,
+        "model_name": "Local",
+        "civitai": {
+            "files": [
+                {
+                    "name": "model.safetensors",
+                    "hashes": {"SHA256": sha.upper()},
+                    "metadata": {"fp": fp},
+                }
+            ]
+        },
+    }
+    local.update(overrides)
+    return local
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_relink_corrects_stale_fp8_badge(tmp_path) -> None:
+    """A legacy fp8 badge (inferred civitai-sourced) follows the relinked version."""
+    helpers = build_service()
+    local = _quantization_local(tmp_path, "fp8", quantization="FP8")
+    sha = local["sha256"]
+
+    result = await helpers.service.update_model_metadata(
+        str(tmp_path / "model.metadata.json"),
+        local,
+        _quantization_remote("nvfp4", sha),
+        helpers.default_provider,
+    )
+
+    assert result["quantization"] == "NVFP4"
+    assert result["quantization_source"] == "civitai"
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_clears_badge_when_relink_is_full_precision(tmp_path) -> None:
+    """Relinking an fp8-mislabeled file to its fp16 version drops the badge."""
+    helpers = build_service()
+    local = _quantization_local(
+        tmp_path, "fp8", quantization="FP8", quantization_source="civitai"
+    )
+    sha = local["sha256"]
+
+    result = await helpers.service.update_model_metadata(
+        str(tmp_path / "model.metadata.json"),
+        local,
+        _quantization_remote("fp16", sha),
+        helpers.default_provider,
+    )
+
+    assert result["quantization"] is None
+    assert "quantization_source" not in result
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_preserves_manual_quantization(tmp_path) -> None:
+    """A user override survives relinks and refreshes untouched."""
+    helpers = build_service()
+    local = _quantization_local(
+        tmp_path, "fp8", quantization="NVFP4", quantization_source="manual"
+    )
+    sha = local["sha256"]
+
+    result = await helpers.service.update_model_metadata(
+        str(tmp_path / "model.metadata.json"),
+        local,
+        _quantization_remote("fp8", sha),
+        helpers.default_provider,
+    )
+
+    assert result["quantization"] == "NVFP4"
+    assert result["quantization_source"] == "manual"
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_preserves_content_quantization(tmp_path) -> None:
+    """Content-detected values are authoritative and never recomputed."""
+    helpers = build_service()
+    local = _quantization_local(
+        tmp_path, "fp8", quantization="FP8", quantization_source="content"
+    )
+    sha = local["sha256"]
+
+    result = await helpers.service.update_model_metadata(
+        str(tmp_path / "model.metadata.json"),
+        local,
+        _quantization_remote("fp16", sha),
+        helpers.default_provider,
+    )
+
+    assert result["quantization"] == "FP8"
+    assert result["quantization_source"] == "content"
+
+
+@pytest.mark.asyncio
+async def test_save_metadata_updates_normalizes_manual_quantization(tmp_path) -> None:
+    helpers = build_service()
+    loader = AsyncMock(return_value={"model_name": "Local", "civitai": {}})
+    update_cache = AsyncMock()
+
+    result = await helpers.service.save_metadata_updates(
+        file_path=str(tmp_path / "model.safetensors"),
+        updates={"quantization": " nvfp4 "},
+        metadata_loader=loader,
+        update_cache=update_cache,
+    )
+
+    assert result["quantization"] == "NVFP4"
+    assert result["quantization_source"] == "manual"
+    helpers.metadata_manager.save_metadata.assert_awaited_once()
+    update_cache.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_save_metadata_updates_clear_recomputes_quantization(tmp_path) -> None:
+    """Clearing the override recomputes from content, then CivitAI fallback."""
+    helpers = build_service()
+    local = _quantization_local(tmp_path, "fp8")
+    file_path = local["file_path"]
+    loader = AsyncMock(return_value=local)
+    update_cache = AsyncMock()
+
+    result = await helpers.service.save_metadata_updates(
+        file_path=file_path,
+        updates={"quantization": None},
+        metadata_loader=loader,
+        update_cache=update_cache,
+    )
+
+    # Content detection is inconclusive for the fake file, so the CivitAI fp
+    # fallback from the linked version fills the badge again.
+    assert result["quantization"] == "FP8"
+    assert result["quantization_source"] == "civitai"
+
+
+@pytest.mark.asyncio
+async def test_save_metadata_updates_clear_without_fallback_marks_checked(tmp_path) -> None:
+    helpers = build_service()
+    content = b"fake weights - no quantization anywhere"
+    model_file = tmp_path / "model.safetensors"
+    model_file.write_bytes(content)
+    loader = AsyncMock(return_value={"model_name": "Local", "civitai": {}})
+    update_cache = AsyncMock()
+
+    result = await helpers.service.save_metadata_updates(
+        file_path=str(model_file),
+        updates={"quantization": ""},
+        metadata_loader=loader,
+        update_cache=update_cache,
+    )
+
+    assert result["quantization"] is None
+    assert "quantization_source" not in result

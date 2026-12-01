@@ -22,6 +22,8 @@ from ..utils.models import (
     CheckpointMetadata,
     EmbeddingMetadata,
     OtherModelMetadata,
+    WorkflowMetadata,
+    WildcardMetadata,
 )
 from ..utils.constants import (
     CARD_PREVIEW_WIDTH,
@@ -29,8 +31,10 @@ from ..utils.constants import (
     MAX_FOLDER_NAME_LENGTH,
     MAX_PATH_TAG_LENGTH,
     MODEL_WEIGHT_FILE_TYPES,
+    SUPPORTED_MEDIA_EXTENSIONS,
     VALID_LORA_TYPES,
     VALID_OTHER_CIVITAI_TYPES,
+    WORKFLOW_CIVITAI_TYPES,
 )
 from ..utils.civitai_utils import normalize_civitai_download_url, rewrite_preview_url
 from ..utils.paid_access import (
@@ -40,12 +44,12 @@ from ..utils.paid_access import (
     normalize_paid_access,
     parse_civitai_timestamp,
 )
-from ..utils.file_utils import calculate_sha256, calculate_autov3
+from ..utils.file_utils import calculate_sha256, calculate_autov3, detect_media_extension, reconcile_media_extension
 from ..utils.preview_selection import resolve_mature_threshold, select_preview_media
 from ..utils.utils import calculate_filename_for_model, decode_percent_encoded_filename, fit_stem_to_path_budget, sanitize_folder_name
 from ..utils.exif_utils import ExifUtils
 from ..utils.metadata_manager import MetadataManager
-from ..utils.sidecar_paths import get_metadata_path, get_preview_dir
+from ..utils.sidecar_paths import get_metadata_path, get_preview_dir, get_preview_path
 from .service_registry import ServiceRegistry
 from .download_routing import (
     is_diffusion_model_download,
@@ -105,6 +109,64 @@ def _other_models_disabled_response() -> Dict[str, Any]:
             "text encoder or CLIP files."
         ),
         "reason": "other_models_disabled",
+    }
+
+
+def _workflows_disabled_response() -> Dict[str, Any]:
+    """Structured rejection when Workflow management is turned off."""
+    return {
+        "success": False,
+        "error": (
+            "Workflow management is disabled. Enable it in "
+            "Settings > Library before downloading workflow files."
+        ),
+        "reason": "workflows_disabled",
+    }
+
+
+def _wildcards_disabled_response() -> Dict[str, Any]:
+    return {
+        "success": False,
+        "error": "Wildcard management is disabled. Enable it in Settings > Library before downloading wildcards.",
+        "reason": "wildcards_disabled",
+    }
+
+
+def _is_generation_only_version(
+    version_info: Dict[str, Any], source: str | None = None
+) -> bool:
+    """True when CivitAI only permits on-site generation for this version.
+
+    ``usageControl`` is a creator-side setting ("Download" / "Generation" /
+    "InternalGeneration") and is independent of the viewer's paid access. A
+    Generation-Only version can never be downloaded — probing it only earns a
+    misleading 401/403 that the generic error path reports as an early-access
+    paywall. CivArchive has no equivalent field, so its source is exempt.
+    """
+    if source == "civarchive":
+        return False
+    usage_control = str(version_info.get("usageControl") or "").strip().lower()
+    if usage_control not in ("generation", "internalgeneration"):
+        return False
+    # The public model-version API does not expose the viewer's canDownload,
+    # but an authenticated response may; never override an explicit allowance
+    # (e.g. the creator downloading their own model).
+    return version_info.get("canDownload") is not True
+
+
+def _generation_only_response() -> Dict[str, Any]:
+    """Structured rejection for a Generation-Only version.
+
+    The machine-readable ``reason`` is consumed by the companion browser
+    extension, which localizes it; keep the value stable.
+    """
+    return {
+        "success": False,
+        "error": (
+            "This model version is Generation-Only on Civitai and cannot be "
+            "downloaded."
+        ),
+        "reason": "generation_only",
     }
 
 
@@ -399,6 +461,10 @@ class DownloadManager:
             return await ServiceRegistry.get_embedding_scanner()
         if model_type == "other":
             return await ServiceRegistry.get_other_scanner()
+        if model_type == "workflow":
+            return await ServiceRegistry.get_workflow_scanner()
+        if model_type == "wildcard":
+            return await ServiceRegistry.get_wildcard_scanner()
         if model_type == "lora":
             return await self._get_lora_scanner()
         raise ValueError(f'Unknown model type "{model_type}"')
@@ -484,6 +550,146 @@ class DownloadManager:
                 break
 
         return file_info
+
+    def _select_download_file(
+        self,
+        files: Any,
+        file_params: Dict[str, Any] | None,
+        model_type: str,
+    ) -> Optional[Dict[str, Any]]:
+        file_info = self._resolve_target_file(files, file_params) if file_params else None
+        if not file_info and model_type == "workflow":
+            file_info = self._select_workflow_download_file(files)
+        if not file_info and model_type == "wildcard":
+            file_info = self._select_wildcard_download_file(files)
+        if file_info:
+            return file_info
+
+        candidates = [f for f in files or [] if isinstance(f, dict)]
+        return (
+            next(
+                (
+                    f for f in candidates
+                    if f.get("primary") and f.get("type") in MODEL_WEIGHT_FILE_TYPES
+                ),
+                None,
+            )
+            or next((f for f in candidates if f.get("type") in MODEL_WEIGHT_FILE_TYPES), None)
+            or next(
+                (
+                    f for f in candidates
+                    if f.get("primary") and f.get("type") not in NON_DOWNLOADABLE_PRIMARY_TYPES
+                ),
+                None,
+            )
+        )
+
+    async def resolve_download_target(
+        self,
+        *,
+        model_id: Optional[int],
+        model_version_id: Optional[int],
+        source: str | None = None,
+        file_params: Dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        metadata_provider = (
+            await get_metadata_provider("civarchive_api")
+            if source == "civarchive"
+            else await get_default_metadata_provider()
+        )
+        try:
+            version_info = await metadata_provider.get_model_version(
+                cast(int, model_id), cast(int, model_version_id)
+            )
+        except Exception:
+            if source != "civarchive":
+                raise
+            metadata_provider = await get_default_metadata_provider()
+            version_info = await metadata_provider.get_model_version(
+                cast(int, model_id), cast(int, model_version_id)
+            )
+        if not version_info:
+            raise ValueError("Failed to fetch model metadata")
+
+        resolved_version_id = model_version_id or version_info.get("id")
+        resolved_model_id = model_id or version_info.get("modelId") or (version_info.get("model") or {}).get("id")
+        model_type = str((version_info.get("model") or {}).get("type") or "").lower()
+        selection_type = (
+            "workflow"
+            if model_type in WORKFLOW_CIVITAI_TYPES
+            else "wildcard" if model_type == "wildcards" else "model"
+        )
+        file_info = self._select_download_file(
+            version_info.get("files") or [], file_params or None, selection_type
+        )
+        if not file_info or file_info.get("id") is None:
+            raise ValueError("No suitable file found in metadata")
+
+        file_metadata = file_info.get("metadata") or {}
+        resolved_file_params = {
+            **(file_params or {}),
+            "id": file_info["id"],
+            "fileId": file_info["id"],
+            "fileName": file_info.get("name") or "",
+            "type": file_info.get("type") or "Model",
+            "format": file_metadata.get("format"),
+            "size": file_metadata.get("size"),
+            "fp": file_metadata.get("fp"),
+            "isPrimary": bool(file_info.get("primary")),
+        }
+        return {
+            "model_id": int(resolved_model_id) if resolved_model_id is not None else None,
+            "model_version_id": int(resolved_version_id) if resolved_version_id is not None else None,
+            "model_name": (version_info.get("model") or {}).get("name") or "",
+            "version_name": version_info.get("name") or "",
+            "file_params": resolved_file_params,
+        }
+
+    @staticmethod
+    def _select_workflow_download_file(
+        files: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Pick the workflow artifact within a workflow version's file list.
+
+        Workflow versions ship no weight files, so the generic
+        primary/weights selection finds nothing. The ranking mirrors
+        CivitAI's own default pick for Workflow resources (a single-workflow
+        Config .json first, then an Archive .zip, then an image carrying an
+        embedded workflow), with CivitAI's primary flag breaking ties.
+        """
+
+        def rank(file_info: Dict[str, Any]) -> int:
+            name = str(file_info.get("name") or "").lower()
+            if name.endswith(".json"):
+                return 0
+            if name.endswith(".zip"):
+                return 1
+            if name.endswith((".png", ".webp")):
+                return 2
+            return 3
+
+        candidates = [f for f in files or [] if isinstance(f, dict)]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda f: (not bool(f.get("primary")), rank(f), f.get("id") or 0)
+        )
+        return candidates[0]
+
+    @staticmethod
+    def _select_wildcard_download_file(files: Any) -> Optional[Dict[str, Any]]:
+        candidates = [
+            item
+            for item in files or []
+            if isinstance(item, dict)
+            and str(item.get("name") or "").lower().endswith(
+                (".zip", ".txt", ".yaml", ".yml", ".json")
+            )
+        ]
+        candidates.sort(
+            key=lambda item: (not bool(item.get("primary")), item.get("id") or 0)
+        )
+        return candidates[0] if candidates else None
 
     async def _find_local_file_entry(
         self,
@@ -1195,6 +1401,10 @@ class DownloadManager:
             return EmbeddingMetadata.from_civitai_info(version_info, file_info, save_path)
         if model_type == "other":
             return OtherModelMetadata.from_civitai_info(version_info, file_info, save_path)
+        if model_type == "workflow":
+            return WorkflowMetadata.from_civitai_info(version_info, file_info, save_path)
+        if model_type == "wildcard":
+            return WildcardMetadata.from_civitai_info(version_info, file_info, save_path)
         return LoraMetadata.from_civitai_info(version_info, file_info, save_path)
 
     def _resolve_save_path_from_persisted_record(self, record: Dict[str, Any]) -> Optional[str]:
@@ -1707,6 +1917,26 @@ class DownloadManager:
                         "error": "Model version already exists in other library",
                     }
 
+                # Check workflow scanner (opt-in feature)
+                if get_settings_manager().is_workflows_enabled():
+                    workflow_scanner = await ServiceRegistry.get_workflow_scanner()
+                    if await workflow_scanner.check_model_version_exists(
+                        model_version_id
+                    ):
+                        return {
+                            "success": False,
+                            "error": "Model version already exists in workflow library",
+                        }
+
+                # Check wildcard scanner (opt-in feature)
+                if get_settings_manager().is_wildcards_enabled():
+                    wildcard_scanner = await ServiceRegistry.get_wildcard_scanner()
+                    if await wildcard_scanner.check_model_version_exists(model_version_id):
+                        return {
+                            "success": False,
+                            "error": "Model version already exists in wildcard library",
+                        }
+
             # Use CivArchive provider directly when source is 'civarchive'
             # This prioritizes CivArchive metadata (with mirror availability info) over Civitai
             if source == "civarchive":
@@ -1754,6 +1984,17 @@ class DownloadManager:
                     # the structured 429 so the download is re-queued, not failed.
                     raise civarchive_rate_limit
                 return {"success": False, "error": "Failed to fetch model metadata"}
+
+            # A Generation-Only version cannot be downloaded at all. Refuse
+            # before any file selection / download work: the metadata fetch
+            # above already supplied usageControl, so this costs no extra
+            # CivitAI request and avoids a misleading 401/403 later.
+            if _is_generation_only_version(version_info, source=source):
+                logger.info(
+                    "Download refused: model version %s is Generation-Only on Civitai",
+                    version_info.get("id") or model_version_id,
+                )
+                return _generation_only_response()
 
             model_type_from_info = version_info.get("model", {}).get("type", "").lower()
 
@@ -1822,6 +2063,14 @@ class DownloadManager:
                 if not get_settings_manager().is_other_models_enabled():
                     return _other_models_disabled_response()
                 model_type = "other"
+            elif model_type_from_info == "wildcards":
+                if not get_settings_manager().is_wildcards_enabled():
+                    return _wildcards_disabled_response()
+                model_type = "wildcard"
+            elif model_type_from_info in WORKFLOW_CIVITAI_TYPES:
+                if not get_settings_manager().is_workflows_enabled():
+                    return _workflows_disabled_response()
+                model_type = "workflow"
             else:
                 return {
                     "success": False,
@@ -2001,6 +2250,20 @@ class DownloadManager:
                             "success": False,
                             "error": "Model version already exists in other library",
                         }
+                elif model_type == "wildcard":
+                    wildcard_scanner = await ServiceRegistry.get_wildcard_scanner()
+                    if await wildcard_scanner.check_model_version_exists(version_id):
+                        return {
+                            "success": False,
+                            "error": "Model version already exists in wildcard library",
+                        }
+                elif model_type == "workflow":
+                    workflow_scanner = await ServiceRegistry.get_workflow_scanner()
+                    if await workflow_scanner.check_model_version_exists(version_id):
+                        return {
+                            "success": False,
+                            "error": "Model version already exists in workflow library",
+                        }
 
             # Handle use_default_paths
             if use_default_paths:
@@ -2102,6 +2365,33 @@ class DownloadManager:
                                 "reason": reason,
                             }
                         save_dir = default_path
+                    elif model_type == "wildcard":
+                        wildcard_scanner = await ServiceRegistry.get_wildcard_scanner()
+                        wildcard_roots = wildcard_scanner.get_model_roots()
+                        if not wildcard_roots:
+                            return {
+                                "success": False,
+                                "error": "No wildcard folder configured. Add one in Settings > Library before downloading wildcards.",
+                                "reason": "wildcards_no_paths",
+                            }
+                        save_dir = wildcard_roots[0]
+                    elif model_type == "workflow":
+                        # Workflows have no default-root setting: the first
+                        # configured workflow root is the download target.
+                        # The workflow path template (Settings > Organization)
+                        # is applied below, like every other model type.
+                        workflow_scanner = await ServiceRegistry.get_workflow_scanner()
+                        workflow_roots = workflow_scanner.get_model_roots()
+                        if not workflow_roots:
+                            return {
+                                "success": False,
+                                "error": (
+                                    "No workflow folder configured. Add one in "
+                                    "Settings > Library before downloading workflows."
+                                ),
+                                "reason": "workflows_no_paths",
+                            }
+                        save_dir = workflow_roots[0]
 
                 # Calculate relative path using template
                 relative_path = self._calculate_relative_path(version_info, model_type)
@@ -2111,7 +2401,9 @@ class DownloadManager:
                 return {"success": False, "error": "No save directory specified"}
             if relative_path:
                 base_save_dir = save_dir
-                save_dir = os.path.join(save_dir, relative_path)
+                # relative_path is posix-normalized ("SDXL 1.0/utility"), so
+                # normalize the joined directory back to native separators.
+                save_dir = os.path.normpath(os.path.join(save_dir, relative_path))
                 # Security: validate path containment after joining
                 resolved_dir = os.path.abspath(os.path.normpath(save_dir))
                 base_dir = os.path.abspath(os.path.normpath(base_save_dir))
@@ -2172,76 +2464,10 @@ class DownloadManager:
             if progress_callback:
                 await progress_callback(0)
 
-            # 2. Get file information
+            # 2. Get file information. Queue canonicalization uses this same
+            # selection logic, so the recorded file id is the file downloaded.
             files = version_info.get("files", [])
-            file_info = None
-
-            # If file_params is provided, reuse the file resolved right after
-            # the metadata fetch so the existence gate and this selection
-            # always agree on the target file (#1058).
-            if file_params is not None:
-                file_info = target_file
-                if not file_info:
-                    logger.debug(
-                        "[download] No match found via file_params — falling back to primary file lookup",
-                    )
-            else:
-                logger.debug(
-                    "[download] No file_params provided (null/None) — will use primary file lookup. "
-                    "model_version_id=%s, total_files=%d",
-                    model_version_id, len(files),
-                )
-
-            # Fallback to primary file if no match found
-            if not file_info:
-                logger.debug("[download] Looking for primary file as fallback")
-                # Prefer a weights-type file CivitAI marked primary; then any
-                # weights-type file (providers without primary flags, e.g.
-                # civarchive); then trust CivitAI's primary flag regardless of
-                # type — newer types like 'Enhancement LoRA' are valid primary
-                # files. Weights files are preferred over non-weights primary
-                # files so a Config/Archive primary never replaces a Model.
-                file_info = next(
-                    (
-                        f
-                        for f in files
-                        if f.get("primary") and f.get("type") in MODEL_WEIGHT_FILE_TYPES
-                    ),
-                    None,
-                )
-                if file_info:
-                    logger.debug(
-                        "[download] Fallback primary file selected (primary + weights): id=%s, name=%s",
-                        file_info.get("id"), file_info.get("name"),
-                    )
-                else:
-                    file_info = next(
-                        (f for f in files if f.get("type") in MODEL_WEIGHT_FILE_TYPES),
-                        None,
-                    )
-                    if file_info:
-                        logger.debug(
-                            "[download] Fallback primary file selected (weights type, no primary flag): id=%s, name=%s",
-                            file_info.get("id"), file_info.get("name"),
-                        )
-                    else:
-                        file_info = next(
-                            (
-                                f
-                                for f in files
-                                if f.get("primary")
-                                and f.get("type") not in NON_DOWNLOADABLE_PRIMARY_TYPES
-                            ),
-                            None,
-                        )
-                        if file_info:
-                            logger.debug(
-                                "[download] Fallback primary file selected (trusting CivitAI primary flag): id=%s, name=%s, type=%s",
-                                file_info.get("id"), file_info.get("name"), file_info.get("type"),
-                            )
-                        else:
-                            logger.debug("[download] No primary file found in fallback lookup")
-
+            file_info = self._select_download_file(files, file_params, model_type)
             if not file_info:
                 return {"success": False, "error": "No suitable file found in metadata"}
 
@@ -2334,6 +2560,16 @@ class DownloadManager:
                     version_info, file_info, save_path
                 )
                 logger.info(f"Creating OtherModelMetadata for {file_name}")
+            elif model_type == "wildcard":
+                metadata = WildcardMetadata.from_civitai_info(
+                    version_info, file_info, save_path
+                )
+                logger.info(f"Creating WildcardMetadata for {file_name}")
+            elif model_type == "workflow":
+                metadata = WorkflowMetadata.from_civitai_info(
+                    version_info, file_info, save_path
+                )
+                logger.info(f"Creating WorkflowMetadata for {file_name}")
             else:
                 return {
                     "success": False,
@@ -2552,6 +2788,10 @@ class DownloadManager:
                 scanner = await ServiceRegistry.get_embedding_scanner()
             elif model_type == "other":
                 scanner = await ServiceRegistry.get_other_scanner()
+            elif model_type == "wildcard":
+                scanner = await ServiceRegistry.get_wildcard_scanner()
+            elif model_type == "workflow":
+                scanner = await ServiceRegistry.get_workflow_scanner()
         except Exception as exc:
             logger.debug("Failed to acquire scanner for %s models: %s", model_type, exc)
 
@@ -2816,10 +3056,7 @@ class DownloadManager:
 
                     if media_type == "video":
                         preview_ext = _extension_from_url(preview_url, ".mp4")
-                        preview_path = os.path.join(
-                            get_preview_dir(save_path),
-                            os.path.splitext(os.path.basename(save_path))[0] + preview_ext,
-                        )
+                        preview_path = get_preview_path(save_path, preview_ext)
                         rewritten_url, rewritten = rewrite_preview_url(
                             preview_url, media_type="video"
                         )
@@ -2838,6 +3075,7 @@ class DownloadManager:
                                 attempt, preview_path, use_auth=False
                             )
                             if success:
+                                preview_path = reconcile_media_extension(preview_path)
                                 preview_downloaded = True
                                 break
                     else:
@@ -2845,16 +3083,26 @@ class DownloadManager:
                             preview_url, media_type="image"
                         )
                         if rewritten and rewritten_url:
-                            preview_ext = _extension_from_url(preview_url, ".png")
-                            preview_path = os.path.join(
-                                get_preview_dir(save_path),
-                                os.path.splitext(os.path.basename(save_path))[0] + preview_ext,
+                            # Civitai's optimized renditions are re-encoded
+                            # (typically WebP) regardless of the URL's
+                            # extension, so the saved extension must come from
+                            # the actual bytes/headers.
+                            (
+                                success,
+                                content,
+                                headers,
+                            ) = await downloader.download_to_memory(
+                                rewritten_url, use_auth=False, return_headers=True
                             )
-                            success, _ = await downloader.download_file(
-                                rewritten_url, preview_path, use_auth=False
-                            )
-                            if success:
-                                preview_downloaded = True
+                            if success and isinstance(content, bytes):
+                                preview_ext = detect_media_extension(
+                                    content, headers, fallback_url=preview_url
+                                )
+                                if preview_ext in SUPPORTED_MEDIA_EXTENSIONS["images"]:
+                                    preview_path = get_preview_path(save_path, preview_ext)
+                                    with open(preview_path, "wb") as preview_file:
+                                        preview_file.write(content)
+                                    preview_downloaded = True
 
                         if not preview_downloaded:
                             temp_path: str | None = None
@@ -2876,10 +3124,7 @@ class DownloadManager:
                                         temp_file_handle.write(
                                             content if isinstance(content, bytes) else content.encode("utf-8")
                                         )
-                                    preview_path = os.path.join(
-                                        get_preview_dir(save_path),
-                                        os.path.splitext(os.path.basename(save_path))[0] + ".webp",
-                                    )
+                                    preview_path = get_preview_path(save_path, ".webp")
 
                                     optimized_data, _ = ExifUtils.optimize_image(
                                         image_data=temp_path,
@@ -3008,7 +3253,10 @@ class DownloadManager:
 
             # 4. Handle archive extraction and prepare per-file metadata
             actual_file_paths = [save_path]
-            if zipfile.is_zipfile(save_path):
+            # Workflow and wildcard downloads never extract archives: the zip IS
+            # the artifact, kept byte-identical so its SHA256 stays the CivitAI
+            # identity. Their scanners derive documents or key indexes instead.
+            if model_type not in ("workflow", "wildcard") and zipfile.is_zipfile(save_path):
                 supported_extensions = self._get_supported_extensions_for_type(
                     model_type
                 )
@@ -3072,6 +3320,12 @@ class DownloadManager:
             elif model_type == "other":
                 scanner = await ServiceRegistry.get_other_scanner()
                 logger.info(f"Updating other-model cache for {actual_file_paths[0]}")
+            elif model_type == "wildcard":
+                scanner = await ServiceRegistry.get_wildcard_scanner()
+                logger.info(f"Updating wildcard cache for {actual_file_paths[0]}")
+            elif model_type == "workflow":
+                scanner = await ServiceRegistry.get_workflow_scanner()
+                logger.info(f"Updating workflow cache for {actual_file_paths[0]}")
 
             adjust_cached_entry = (
                 getattr(scanner, "adjust_cached_entry", None)
@@ -3391,11 +3645,7 @@ class DownloadManager:
         extension = os.path.splitext(preview_path)[1] or ".webp"
 
         targets = [
-            os.path.join(
-                get_preview_dir(entry.file_path),
-                os.path.splitext(os.path.basename(entry.file_path))[0] + extension,
-            )
-            for entry in entries
+            get_preview_path(entry.file_path, extension) for entry in entries
         ]
 
         if not targets:

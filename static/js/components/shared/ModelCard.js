@@ -2,15 +2,20 @@ import { showToast, openCivitai, openHuggingFace, copyToClipboard, copyLoraSynta
 import { getModelSourceInfo, getModelSourceGroupKey, getModelSourceViewTitle, openModelSource } from '../../utils/modelSourceHelpers.js';
 import { state, getCurrentPageState } from '../../state/index.js';
 import { showModelModal } from './ModelModal.js';
-import { hasCivitaiSource } from './utils.js';
+import { escapeAttribute, escapeHtml, hasCivitaiSource } from './utils.js';
+import { isVideoPreviewUrl } from '../../utils/mediaTypes.js';
 import { bulkManager } from '../../managers/BulkManager.js';
 import { modalManager } from '../../managers/ModalManager.js';
 import { NSFW_LEVELS, getBaseModelAbbreviation, getSubTypeAbbreviation, getMatureBlurThreshold, MODEL_SUBTYPE_DISPLAY_NAMES, MODEL_CARD_DRAG_MIME_TYPE } from '../../utils/constants.js';
-import { MODEL_TYPES } from '../../api/apiConfig.js';
+import { MODEL_CONFIG, MODEL_TYPES } from '../../api/apiConfig.js';
 import { getModelApiClient } from '../../api/modelApiFactory.js';
 import { showDeleteModal } from '../../utils/modalUtils.js';
+import { copyWorkflowToClipboard, sendWorkflowToComfy } from '../../utils/workflowActions.js';
 import { translate } from '../../utils/i18nHelpers.js';
 import { eventManager } from '../../utils/EventManager.js';
+import { attachCardPreviewCycler } from './CardPreviewCycler.js';
+import { syncWildcardCardState } from '../../utils/wildcardCardState.js';
+import { openQuantizationEditor } from './QuantizationEditor.js';
 
 // Helper function to get display name based on settings
 function getDisplayName(model) {
@@ -54,6 +59,12 @@ function handleModelCardEvent_internal(event, modelType) {
     if (event.target.closest('.show-content-btn')) {
         event.stopPropagation();
         showBlurredContent(card);
+        return true; // Stop propagation
+    }
+
+    if (event.target.closest('[data-wildcard-toggle]')) {
+        event.stopPropagation();
+        handleWildcardToggle(card);
         return true; // Stop propagation
     }
 
@@ -107,6 +118,14 @@ function handleModelCardEvent_internal(event, modelType) {
         event.stopPropagation();
         handleExampleImagesAccess(card, modelType);
         return true; // Stop propagation
+    }
+
+    const quantizationBadge = event.target.closest('.quant-badge');
+    if (quantizationBadge) {
+        event.preventDefault();
+        event.stopPropagation();
+        openQuantizationEditor(card, quantizationBadge);
+        return true;
     }
 
     if (event.target.closest('.version-count-link')) {
@@ -239,6 +258,9 @@ function handleSendToWorkflow(card, replaceMode, modelType) {
         const name = card.dataset.file_name || '';
         const embeddingCode = folder ? `embedding:${folder}/${name}` : `embedding:${name}`;
         sendEmbeddingToWorkflow(embeddingCode);
+    } else if (modelType === MODEL_TYPES.WORKFLOW) {
+        // Workflow send loads the whole graph document; no append/replace modes.
+        sendWorkflowToComfy(card.dataset.filepath);
     } else {
         showToast('modelCard.sendToWorkflow.checkpointNotImplemented', {}, 'info');
     }
@@ -258,6 +280,8 @@ function handleCopyAction(card, modelType) {
         const embeddingCode = folder ? `embedding:${folder}/${name}` : `embedding:${name}`;
         const message = translate('modelCard.actions.embeddingNameCopied', {}, 'Embedding syntax copied');
         copyToClipboard(embeddingCode, message);
+    } else if (modelType === MODEL_TYPES.WORKFLOW) {
+        copyWorkflowToClipboard(card.dataset.filepath);
     } else {
         // Other model types (VAE, upscalers, ...) - copy the file name
         const fileName = card.dataset.file_name;
@@ -268,6 +292,46 @@ function handleCopyAction(card, modelType) {
 
 function handleReplacePreview(filePath, modelType) {
     apiClient.replaceModelPreview(filePath);
+}
+
+/**
+ * Toggle a wildcard resource from its card chip.
+ *
+ * Activation uses the default (or previously saved) namespace and aliases;
+ * a key conflict opens the manager's wildcard details so the user can resolve it.
+ */
+async function handleWildcardToggle(card) {
+    const filePath = card.dataset.filepath;
+    const wasActive = card.dataset.active === 'true';
+    const toggle = card.querySelector('[data-wildcard-toggle]');
+    if (!filePath || toggle?.disabled) return;
+    if (toggle) toggle.disabled = true;
+    try {
+        const wildcardApi = getModelApiClient('wildcards');
+        if (wasActive) {
+            await wildcardApi.deactivate(filePath);
+        } else {
+            await wildcardApi.activate(filePath);
+        }
+        syncWildcardCardState(card.dataset.filepath, !wasActive);
+        showToast(
+            wasActive ? 'wildcards.messages.deactivated' : 'wildcards.messages.activated',
+            {},
+            'success',
+        );
+    } catch (error) {
+        const conflicts = error.payload?.conflicts || [];
+        if (conflicts.length) {
+            const keys = conflicts.slice(0, 3).map((item) => item.key).join(', ');
+            showToast(`Activation blocked by a key conflict: ${keys}`, {}, 'error');
+            const { openWildcardModel } = await import('../../utils/wildcardActions.js');
+            await openWildcardModel(filePath, { openWildcardsSection: true });
+        } else {
+            showToast(error.message || 'Wildcard activation failed', {}, 'error');
+        }
+    } finally {
+        if (toggle) toggle.disabled = false;
+    }
 }
 
 async function handleExampleImagesAccess(card, modelType) {
@@ -332,6 +396,7 @@ async function showModelModalFromCard(card, modelType) {
     // Create model metadata object
     const modelMeta = {
         sha256: card.dataset.sha256,
+        hash_status: card.dataset.hash_status || '',
         autov3: card.dataset.autov3 || '',
         preview_url: getCardPreviewUrl(card),
         file_path: card.dataset.filepath,
@@ -425,6 +490,7 @@ function showExampleAccessModal(card, modelType) {
             // Get the model data from card dataset (works for both lora and checkpoint)
             const modelMeta = {
                 sha256: card.dataset.sha256,
+                hash_status: card.dataset.hash_status || '',
                 autov3: card.dataset.autov3 || '',
                 preview_url: getCardPreviewUrl(card),
                 file_path: card.dataset.filepath,
@@ -482,6 +548,8 @@ export function createModelCard(model, modelType) {
     // below, which ignore internal card drags via MODEL_CARD_DRAG_MIME_TYPE.
     card.draggable = true;
     card.dataset.sha256 = model.sha256;
+    // "pending" marks a lazy-hash model whose SHA256 has not been computed yet.
+    card.dataset.hash_status = model.hash_status || 'completed';
     card.dataset.autov3 = model.autov3 || '';
     card.dataset.filepath = model.file_path;
     card.dataset.name = model.model_name;
@@ -496,6 +564,8 @@ export function createModelCard(model, modelType) {
     card.dataset.usage_count = String(model.usage_count);
     card.dataset.notes = model.notes || '';
     card.dataset.base_model = model.base_model || 'Unknown';
+    card.dataset.quantization = typeof model.quantization === 'string' ? model.quantization : '';
+    card.dataset.quantization_source = model.quantization_source || '';
     card.dataset.favorite = model.favorite ? 'true' : 'false';
     card.dataset.exclude = model.exclude ? 'true' : 'false';
     const modelSourceInfo = getModelSourceInfo(model);
@@ -567,6 +637,10 @@ export function createModelCard(model, modelType) {
     if (model.skip_metadata_refresh) {
         card.classList.add('skip-refresh');
     }
+    if (modelType === MODEL_TYPES.WILDCARD) {
+        card.dataset.active = String(model.active === true);
+        card.classList.toggle('wildcard-active', model.active === true);
+    }
     if (model.exclude) {
         card.classList.add('excluded-model');
     }
@@ -596,7 +670,9 @@ export function createModelCard(model, modelType) {
 
     // Check if autoplayOnHover is enabled for video previews
     const autoplayOnHover = state.global?.settings?.autoplay_on_hover || false;
-    const isVideo = previewUrl.endsWith('.mp4') || previewUrl.endsWith('.webm');
+    // Preview URLs are versioned (`&v=<mtime>`), so the extension has to come
+    // from the decoded `path` parameter rather than the end of the URL.
+    const isVideo = isVideoPreviewUrl(previewUrl);
     const videoAttrs = [
         'controls',
         'muted',
@@ -640,6 +716,9 @@ export function createModelCard(model, modelType) {
         // Embedding send always appends to the prompt; no replace mode.
         sendTitle = translate('modelCard.actions.sendEmbeddingToWorkflow', {}, 'Send to ComfyUI');
         copyTitle = translate('modelCard.actions.copyEmbeddingName', {}, 'Copy embedding name');
+    } else if (modelType === MODEL_TYPES.WORKFLOW) {
+        sendTitle = translate('modelCard.actions.openInComfyUI', {}, 'Open in ComfyUI');
+        copyTitle = translate('modelCard.actions.copyWorkflowToClipboard', {}, 'Copy workflow to clipboard');
     } else {
         sendTitle = translate('modelCard.actions.sendToWorkflow', {}, 'Send to ComfyUI');
         copyTitle = translate('modelCard.actions.copyLoRASyntax', {}, 'Copy value');
@@ -647,6 +726,26 @@ export function createModelCard(model, modelType) {
 
     const updateBadgeLabel = translate('modelCard.badges.update', {}, 'Update');
     const updateBadgeTooltip = translate('modelCard.badges.updateAvailable', {}, 'Update available');
+    // Standalone has no running ComfyUI graph to push a workflow into.
+    const hideSendIcon = (modelType === MODEL_TYPES.WORKFLOW && state.global.settings.standalone_mode) || modelType === MODEL_TYPES.WILDCARD;
+    const sendIcon = hideSendIcon ? '' : `
+        <i class="fas fa-paper-plane"
+           title="${sendTitle}">
+        </i>`;
+    // Wildcards have no single prompt syntax to copy, so the copy action is
+    // dropped and an activation toggle takes the slot after the Civitai globe.
+    const copyIcon = modelType === MODEL_TYPES.WILDCARD ? '' : `
+        <i class="fas fa-copy"
+           title="${copyTitle}">
+        </i>`;
+    const wildcardActive = modelType === MODEL_TYPES.WILDCARD && model.active === true;
+    const wildcardToggleIcon = modelType === MODEL_TYPES.WILDCARD ? `
+        <i class="fas fa-bolt${wildcardActive ? ' wildcard-toggle-active' : ' wildcard-toggle-idle'}"
+           data-wildcard-toggle="true"
+           title="${wildcardActive
+            ? translate('wildcards.actions.deactivate', {}, 'Deactivate')
+            : translate('wildcards.actions.activate', {}, 'Activate')}">
+        </i>` : '';
     const actionIcons = `
         <i class="${isFavorite ? 'fas fa-star favorite-active' : 'far fa-star'}" 
            title="${favoriteTitle}">
@@ -654,13 +753,7 @@ export function createModelCard(model, modelType) {
         <i class="fas fa-globe" 
            title="${globeTitle}"
            ${!globeEnabled ? 'style="opacity: 0.5; cursor: not-allowed"' : ''}>
-        </i>
-        <i class="fas fa-paper-plane" 
-           title="${sendTitle}">
-        </i>
-        <i class="fas fa-copy" 
-           title="${copyTitle}">
-        </i>`;
+        </i>${wildcardToggleIcon}${sendIcon}${copyIcon}`;
 
     // Generate UI text with i18n support
     const toggleBlurTitle = translate('modelCard.actions.toggleBlur', {}, 'Toggle blur');
@@ -678,8 +771,12 @@ export function createModelCard(model, modelType) {
 
     // Sub-type display (e.g., LoRA, LyCO, DoRA, CKPT, DM, EMB)
     const subType = model.sub_type || '';
-    const subTypeAbbreviation = getSubTypeAbbreviation(subType);
     const fullSubTypeName = MODEL_SUBTYPE_DISPLAY_NAMES[subType?.toLowerCase()] || subType || '';
+    // A page whose cards share one sub-type would print the same abbreviation
+    // on every card, so it drops the token and keeps only the base model.
+    // Unregistered page types keep it, so opting out stays an explicit choice.
+    const showsSubTypeBadge = MODEL_CONFIG?.[modelType]?.showsSubTypeBadge !== false;
+    const subTypeBadgeText = showsSubTypeBadge ? getSubTypeAbbreviation(subType) : '';
 
     card.innerHTML = `
         <div class="card-preview ${shouldBlur ? 'blurred' : ''}">
@@ -694,9 +791,9 @@ export function createModelCard(model, modelType) {
                   </button>` : ''}
                 <div class="card-header-info">
                     <span class="base-model-label ${shouldBlur ? 'with-toggle' : ''}"
-                          title="${fullSubTypeName ? fullSubTypeName + ' | ' : ''}${baseModelLabel}">
-                        ${subTypeAbbreviation ? `<span class="model-sub-type">${subTypeAbbreviation}</span>` : ''}
-                        ${subTypeAbbreviation ? `<span class="model-separator"></span>` : ''}
+                          title="${subTypeBadgeText && fullSubTypeName ? fullSubTypeName + ' | ' : ''}${baseModelLabel}">
+                        ${subTypeBadgeText ? `<span class="model-sub-type">${subTypeBadgeText}</span>` : ''}
+                        ${subTypeBadgeText ? `<span class="model-separator"></span>` : ''}
                         <span class="model-base-type">${baseModelAbbreviation}</span>
                     </span>
                     ${hasUpdateAvailable ? `
@@ -753,8 +850,13 @@ export function createModelCard(model, modelType) {
                                 return `<span class="${cls}"${titleAttr}>${label}</span>`;
                             }).join('') : '';
                             // Suppress the quant badge in grouped mode too (a group mixes quants)
+                            const quantIsManual = model.quantization_source === 'manual';
+                            const quantEditLabel = translate('modals.model.actions.editPrecision', {}, 'Edit precision');
+                            const quantTitle = quantIsManual
+                                ? translate('modelCard.footer.quantManual', {}, 'Manually set — relinks and rescans will not change it')
+                                : quantEditLabel;
                             const quantBadge = !showVersionCount && quantization
-                                ? `<span class="quant-badge">${quantization}</span>` : '';
+                                ? `<button type="button" class="quant-badge${quantIsManual ? ' quant-badge--manual' : ''}" title="${escapeAttribute(quantTitle)}" aria-label="${escapeAttribute(`${quantEditLabel}: ${quantization}`)}" aria-haspopup="dialog" aria-expanded="false">${escapeHtml(quantization)}</button>` : '';
                             let versionHtml = '';
                             if (showVersionCount) {
                                 const countLabel = translate('modelCard.footer.versionCount', { count: versionCount }, `${versionCount} versions`);
@@ -780,6 +882,9 @@ export function createModelCard(model, modelType) {
     const videoElement = card.querySelector('video');
     if (videoElement) {
         configureModelCardVideo(videoElement, autoplayOnHover);
+    } else {
+        // Static image previews cycle through example images on hover.
+        attachCardPreviewCycler(card, model);
     }
 
     // Dropping an image/video onto the card replaces the model preview via the
@@ -931,7 +1036,13 @@ function ensureVideoLazyObserver() {
     videoLazyObserver = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
             if (entry.isIntersecting) {
+                delete entry.target.dataset.offscreen;
+                resumeVideoOnScreen(entry.target);
                 enqueueVideoElement(entry.target);
+            } else {
+                entry.target.dataset.offscreen = 'true';
+                dequeueVideoElement(entry.target);
+                pauseVideoOffscreen(entry.target);
             }
         });
     }, {
@@ -941,6 +1052,59 @@ function ensureVideoLazyObserver() {
     });
 
     return videoLazyObserver;
+}
+
+/**
+ * Pause a preview that scrolled out of view.
+ *
+ * The grid keeps every card it has rendered, and a video keeps decoding and
+ * compositing for as long as it plays, so without this one pass down a large
+ * library leaves every preview looping at once. The `resumeOnEnter` flag
+ * records that the pause was ours, so a video the user paused by hand is not
+ * restarted when the card scrolls back in.
+ */
+function pauseVideoOffscreen(videoElement) {
+    if (!videoElement || videoElement.paused || videoElement.ended) {
+        return;
+    }
+
+    videoElement.dataset.resumeOnEnter = 'true';
+
+    try {
+        videoElement.pause();
+    } catch (error) {
+        // Ignore pause errors (e.g., the element was detached mid-scroll)
+    }
+}
+
+/**
+ * Resume a preview that scrolled back into view.
+ *
+ * Only cards in always-play mode (autoplay on hover disabled) resume on their
+ * own; hover-driven playback waits for the pointer to come back. The hover
+ * check covers a pointer that never left the card while the grid scrolled
+ * under it, which would not produce another mouseenter.
+ */
+function resumeVideoOnScreen(videoElement) {
+    if (!videoElement) {
+        return;
+    }
+
+    const shouldResume = videoElement.dataset.resumeOnEnter === 'true';
+    delete videoElement.dataset.resumeOnEnter;
+
+    if (!shouldResume || videoElement.dataset.loaded !== 'true') {
+        return;
+    }
+
+    if (videoElement.dataset.autoplay === 'true') {
+        requestSafePlay(videoElement);
+        return;
+    }
+
+    if (videoElement._hoverHandlers?.cardPreview?.matches('.card-preview:hover')) {
+        requestSafePlay(videoElement);
+    }
 }
 
 function cleanupHoverHandlers(videoElement) {
@@ -968,14 +1132,8 @@ function loadVideoSource(videoElement) {
         return false;
     }
 
-    if (videoLazyObserver) {
-        try {
-            videoLazyObserver.unobserve(videoElement);
-        } catch (error) {
-            // Ignore observer errors (e.g., element already unobserved)
-        }
-    }
-
+    // The element stays observed after it loads: the observer also tracks
+    // visibility, so playback can pause off-screen and resume on return.
     if (videoElement.dataset.loaded === 'true' || !videoElement.isConnected) {
         return false;
     }
@@ -1000,7 +1158,14 @@ function loadVideoSource(videoElement) {
 
     if (videoElement.dataset.autoplay === 'true') {
         videoElement.setAttribute('autoplay', '');
-        requestSafePlay(videoElement);
+        // The card may have scrolled away while this load waited in the
+        // queue; starting playback there would leave an off-screen decoder.
+        // Defer it to the observer's next intersecting entry instead.
+        if (videoElement.dataset.offscreen === 'true') {
+            videoElement.dataset.resumeOnEnter = 'true';
+        } else {
+            requestSafePlay(videoElement);
+        }
     }
 
     return true;
@@ -1032,6 +1197,9 @@ export function configureModelCardVideo(videoElement, autoplayOnHover) {
     videoElement.setAttribute('controls', '');
     videoElement.dataset.loaded = 'false';
     delete videoElement.dataset.loading;
+    // Visibility flags are re-established by the observer's next entry.
+    delete videoElement.dataset.offscreen;
+    delete videoElement.dataset.resumeOnEnter;
 
     if (sourceElement) {
         sourceElement.removeAttribute('src');

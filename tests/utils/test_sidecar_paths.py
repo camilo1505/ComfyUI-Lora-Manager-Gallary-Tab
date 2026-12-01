@@ -79,6 +79,7 @@ def model_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
         ("base_models_roots", [str(checkpoints)]),
         ("embeddings_roots", []),
         ("other_roots", []),
+        ("wildcards_roots", []),
         ("extra_loras_roots", []),
         ("extra_checkpoints_roots", []),
         ("extra_unet_roots", []),
@@ -190,6 +191,27 @@ class TestCentralizedMode:
         assert metadata_path == expected
         assert get_preview_dir(str(model)) == os.path.dirname(expected)
         assert is_centralized()
+
+    def test_wildcard_root_uses_centralized_storage(
+        self,
+        model_roots: dict,
+        centralized: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from py.config import config
+
+        wildcard_root = tmp_path / "wildcards"
+        wildcard_root.mkdir()
+        monkeypatch.setattr(
+            config, "wildcards_roots", [str(wildcard_root)], raising=False
+        )
+        model = wildcard_root / "pack.zip"
+        component = root_mirror_component(str(wildcard_root))
+
+        expected = os.path.join(str(centralized), component, "pack" + METADATA_SUFFIX)
+        assert get_metadata_path(str(model)) == expected
+        assert get_preview_dir(str(model)) == os.path.dirname(expected)
 
     def test_same_basename_roots_get_distinct_mirrors(
         self, model_roots: dict, centralized: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -432,6 +454,20 @@ class TestRootIdentityMap:
         assert [item["component"] for item in get_unmatched_sidecar_components()] == [
             component
         ]
+
+    def test_removed_root_reuses_its_existing_mirror(
+        self, model_roots: dict, centralized: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from py.config import config
+
+        model = model_roots["loras"] / "sub" / "model.safetensors"
+        sidecar = _write_sidecar(model)
+
+        monkeypatch.setattr(config, "loras_roots", [], raising=False)
+        sidecar_paths.reset_root_map_cache()
+
+        assert get_metadata_path(str(model)) == str(sidecar)
+        assert not model.with_suffix(METADATA_SUFFIX).exists()
 
     def test_unmatched_helper_is_empty_in_alongside_mode(
         self, model_roots: dict, tmp_path: Path

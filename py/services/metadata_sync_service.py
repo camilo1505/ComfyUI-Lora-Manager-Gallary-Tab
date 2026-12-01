@@ -10,9 +10,18 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Protocol
 
 from ..services.settings_manager import SettingsManager
 from ..utils.civitai_utils import resolve_license_payload
+from ..utils.constants import is_empty_placeholder_hash
+from ..utils.file_utils import calculate_sha256, find_preview_file, normalize_path
+from ..utils.metadata_manager import MetadataManager
 from ..utils.model_utils import determine_base_model
-from ..utils.models import autov3_from_civitai_files
-from ..utils.sidecar_paths import get_metadata_path
+from ..utils.models import (
+    autov3_from_civitai_files,
+    infer_quantization_source,
+    resolve_quantization,
+    QUANTIZATION_SOURCE_CONTENT,
+    QUANTIZATION_SOURCE_MANUAL,
+)
+from ..utils.sidecar_paths import get_metadata_path, get_preview_dir, get_sidecar_base_name
 from .connectivity_guard import OFFLINE_FRIENDLY_MESSAGE, is_expected_offline_error
 from .errors import MetadataPersistError, RateLimitError
 from .model_metadata_provider import _LOCAL_PROVIDER_LABELS
@@ -56,6 +65,95 @@ def _inapplicable_providers_for_sub_type(sub_type: Optional[str]) -> set:
         for name, allowed in _PROVIDER_SUB_TYPE_RESTRICTIONS.items()
         if sub_type not in allowed
     }
+
+
+CREATOR_USERNAME_MAX_LENGTH = 64
+
+
+def _normalize_manual_quantization_update(
+    value: Any, *, file_path: str, metadata: Dict[str, Any]
+) -> tuple[Optional[str], Optional[str]]:
+    """Normalize a user-submitted quantization override.
+
+    A non-empty string becomes a manual override: trimmed, upper-cased, and
+    tagged ``"manual"`` so automatic flows (scans, relinks, refreshes) never
+    touch it. ``None`` or a blank string clears the override: the value is
+    recomputed from the file content and the linked CivitAI metadata, so the
+    badge immediately reflects detection again.
+    """
+    if isinstance(value, str):
+        value = value.strip()
+    if value:
+        return str(value).upper(), QUANTIZATION_SOURCE_MANUAL
+    return resolve_quantization(
+        file_path,
+        metadata.get("civitai"),
+        (metadata.get("sha256") or "").lower(),
+    )
+
+
+def normalize_creator_updates(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate and normalize a user-submitted creator update.
+
+    Creator writes through ``save-metadata`` are always user actions, so the
+    resulting object is tagged ``source: "manual"``. Metadata refreshes go
+    through :meth:`MetadataSyncService.update_model_metadata` instead and must
+    preserve this tag. ``creator: None`` is passed through for the save path to
+    delete the key.
+
+    Raises:
+        ValueError: if the creator payload is malformed or the name is invalid.
+    """
+
+    if not isinstance(updates, dict):
+        raise ValueError("Metadata updates must be an object")
+
+    civitai = updates.get("civitai")
+    if civitai is None:
+        return updates
+    if not isinstance(civitai, dict):
+        raise ValueError("civitai must be an object")
+    if "creator" not in civitai:
+        return updates
+
+    creator = civitai.get("creator")
+    if creator is None:
+        return updates
+    if not isinstance(creator, dict):
+        raise ValueError("Creator must be an object or null")
+
+    username = creator.get("username")
+    if not isinstance(username, str):
+        raise ValueError("Creator name is required")
+
+    username = username.strip()
+    if username.startswith("@"):
+        username = username.lstrip("@")
+    username = " ".join(username.split())
+    if not username:
+        raise ValueError("Creator name is required")
+    if len(username) > CREATOR_USERNAME_MAX_LENGTH:
+        raise ValueError(
+            f"Creator name is too long (max {CREATOR_USERNAME_MAX_LENGTH} characters)"
+        )
+    if any(ord(character) < 32 or ord(character) == 127 for character in username):
+        raise ValueError("Creator name contains invalid characters")
+
+    image = creator.get("image")
+    if image is not None and not isinstance(image, str):
+        image = None
+    if isinstance(image, str):
+        image = image.strip() or None
+
+    normalized_civitai = dict(civitai)
+    normalized_civitai["creator"] = {
+        "username": username,
+        "image": image,
+        "source": "manual",
+    }
+    normalized_updates = dict(updates)
+    normalized_updates["civitai"] = normalized_civitai
+    return normalized_updates
 
 
 def _merge_ordered_unique(existing: Iterable[str], new: Iterable[str]) -> list[str]:
@@ -152,6 +250,15 @@ class MetadataSyncService:
         """Merge remote metadata into the local record and persist the result."""
 
         existing_civitai = local_metadata.get("civitai") or {}
+        existing_creator = (
+            existing_civitai.get("creator")
+            if isinstance(existing_civitai, dict)
+            else None
+        )
+        manual_creator = (
+            isinstance(existing_creator, dict)
+            and existing_creator.get("source") == "manual"
+        )
 
         if (
             not self.is_civitai_api_metadata(civitai_metadata)
@@ -181,6 +288,12 @@ class MetadataSyncService:
                 # Order preserving merge: the saved order drives prompt order.
                 merged_trained = _merge_ordered_unique(existing_trained, new_trained)
                 merged_civitai["trainedWords"] = merged_trained
+
+            # A creator entered by the user is authoritative until they remove
+            # it (the explicit escape hatch) or change it again. A provider
+            # refresh must not silently replace it.
+            if manual_creator:
+                merged_civitai["creator"] = existing_creator
 
             local_metadata["civitai"] = merged_civitai
 
@@ -227,6 +340,38 @@ class MetadataSyncService:
         )
         if civitai_autov3:
             local_metadata["autov3"] = civitai_autov3
+
+        # Quantization refresh: a value sourced from CivitAI's fp flag — or an
+        # untagged legacy value that is not provably content-detected — follows
+        # the linked version, so a relink to another precision corrects a stale
+        # badge (e.g. an uploader's fp8 mislabel on a bf16 file). Content
+        # detection is re-run as part of the resolve, so a genuinely quantized
+        # file is re-confirmed and its source upgraded to "content".
+        # Content-detected and user-set ("manual") values are authoritative
+        # and never recomputed here.
+        current_quantization = local_metadata.get("quantization")
+        current_source = infer_quantization_source(
+            current_quantization, local_metadata.get("quantization_source")
+        )
+        if current_source not in (
+            QUANTIZATION_SOURCE_CONTENT,
+            QUANTIZATION_SOURCE_MANUAL,
+        ):
+            new_quantization, new_source = resolve_quantization(
+                local_metadata.get("file_path"),
+                local_metadata.get("civitai"),
+                sha256_value,
+            )
+            if (new_quantization or "") != (current_quantization or "") or (
+                new_source != current_source
+            ):
+                # Sidecar convention: JSON null encodes checked-unavailable;
+                # the key stays absent only while never checked.
+                local_metadata["quantization"] = new_quantization or None
+                if new_source:
+                    local_metadata["quantization_source"] = new_source
+                else:
+                    local_metadata.pop("quantization_source", None)
 
         await self._preview_service.ensure_preview_for_metadata(
             metadata_path, local_metadata, civitai_metadata.get("images", [])
@@ -277,6 +422,66 @@ class MetadataSyncService:
                 "Failed to unblock example image failures for %s: %s", sha256, exc
             )
 
+    async def _repair_placeholder_hash(
+        self,
+        *,
+        file_path: str,
+        model_data: Dict[str, Any],
+        update_cache_func: Callable[[str, str, Dict[str, Any]], Awaitable[bool]],
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Re-hash a model whose stored SHA256 is the empty-file placeholder.
+
+        The digest of zero bytes identifies no file, and both CivitAI and
+        CivArchive indexes carry polluted entries for it (issue #1162). Only a
+        real hash of the model's current content may reach the provider chain,
+        so the file is read once here and the repaired value is written to the
+        sidecar and the cache before the lookup.
+
+        Returns ``(new_hash, None)`` when the hash was repaired, or
+        ``(None, error)`` when there is nothing to hash yet. The caller must
+        not run a lookup in the latter case.
+        """
+
+        if not file_path:
+            return None, "Model file path is missing; metadata fetch skipped"
+        try:
+            if os.path.getsize(file_path) == 0:
+                return None, "Model file is empty (0 bytes); metadata fetch skipped"
+        except OSError:
+            return None, "Model file not found; metadata fetch skipped"
+
+        try:
+            new_hash = await calculate_sha256(file_path)
+        except Exception as exc:
+            logger.error("Failed to recompute SHA256 for %s: %s", file_path, exc)
+            return None, "Failed to compute SHA256 hash for model"
+
+        if not new_hash or is_empty_placeholder_hash(new_hash):
+            return None, "Failed to compute SHA256 hash for model"
+
+        new_hash = new_hash.lower()
+        logger.info(
+            "Recomputed SHA256 for %s: the stored hash was the empty-file placeholder",
+            file_path,
+        )
+        model_data["sha256"] = new_hash
+        model_data["hash_status"] = "completed"
+        data_to_save = model_data.copy()
+        data_to_save.pop("folder", None)
+        if not await self._metadata_manager.save_metadata(file_path, data_to_save):
+            # The cache still carries the repaired hash for this session; the
+            # next fetch retries the sidecar write.
+            logger.warning("Failed to persist repaired SHA256 for %s", file_path)
+        try:
+            await update_cache_func(file_path, file_path, data_to_save)
+        except Exception as exc:  # pragma: no cover - a cache fault must not block the repair
+            logger.warning(
+                "Failed to update cache after repairing SHA256 for %s: %s",
+                file_path,
+                exc,
+            )
+        return new_hash, None
+
     async def fetch_and_update_model(
         self,
         *,
@@ -300,6 +505,24 @@ class MetadataSyncService:
         metadata_path = get_metadata_path(file_path)
         enable_archive = self._settings.get("enable_metadata_archive_db", False)
         previous_source = model_data.get("metadata_source") or (model_data.get("civitai") or {}).get("source")
+
+        if is_empty_placeholder_hash(sha256):
+            # A stored hash of zero bytes (issue #1162) is not an identity: the
+            # provider chain would resolve it against polluted remote entries.
+            # Re-read the file once; refuse to look anything up when there is
+            # nothing to hash yet.
+            repaired, repair_error = await self._repair_placeholder_hash(
+                file_path=file_path,
+                model_data=model_data,
+                update_cache_func=update_cache_func,
+            )
+            if not repaired:
+                error_msg = repair_error or "Model file is empty; metadata fetch skipped"
+                logger.warning(
+                    "%s (file=%s)", error_msg, os.path.basename(file_path or "")
+                )
+                return False, error_msg
+            sha256 = repaired
 
         try:
             provider_attempts: list[tuple[Optional[str], MetadataProviderProtocol]] = []
@@ -617,6 +840,7 @@ class MetadataSyncService:
             )
 
         metadata_path = get_metadata_path(file_path)
+        metadata = await self._rebuild_relink_payload(file_path, metadata)
         await self.update_model_metadata(
             metadata_path,
             metadata,
@@ -625,6 +849,89 @@ class MetadataSyncService:
         )
 
         return metadata
+
+    @staticmethod
+    async def _rebuild_relink_payload(
+        file_path: str, metadata: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Return a relink payload that still carries every required local fact.
+
+        Relinking is the documented remedy after deleting a broken
+        ``.metadata.json``, so callers frequently start from ``{}`` (or from a
+        half-written sidecar). Persisting the merged remote data alone would
+        produce a sidecar that ``BaseModelMetadata.from_dict`` cannot parse
+        (``file_name``/``file_path``/``size``/``modified``/``sha256`` are
+        required), and the scanner would then skip the model forever
+        (issue #1162).
+
+        Disk facts are restored first, the caller's payload is layered on top,
+        and the fields a relink cannot obtain from the provider (a SHA256 for a
+        model whose hash was lost, a display name, a preview path) are filled
+        from the local file.
+        """
+
+        payload = await MetadataManager.load_metadata_payload(file_path)
+        if isinstance(metadata, dict):
+            payload.update(metadata)
+        payload.setdefault("file_path", normalize_path(file_path))
+
+        base_name = os.path.splitext(os.path.basename(file_path))[0]
+        if not payload.get("model_name"):
+            payload["model_name"] = base_name
+        if not payload.get("preview_url"):
+            payload["preview_url"] = normalize_path(
+                find_preview_file(get_sidecar_base_name(file_path), get_preview_dir(file_path))
+            )
+
+        if not payload.get("sha256"):
+            try:
+                if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
+                    sha256 = await calculate_sha256(file_path)
+                    if sha256 and not is_empty_placeholder_hash(sha256):
+                        payload["sha256"] = sha256.lower()
+                        payload["hash_status"] = "completed"
+                        await MetadataSyncService._persist_recovered_hash(
+                            file_path, payload
+                        )
+            except OSError as exc:  # pragma: no cover - defensive
+                logger.debug("Unable to hash %s while relinking: %s", file_path, exc)
+
+        return payload
+
+    @staticmethod
+    async def _persist_recovered_hash(
+        file_path: str, payload: Dict[str, Any]
+    ) -> None:
+        """Write a freshly calculated hash to the sidecar immediately.
+
+        Hashing a multi-GB checkpoint takes minutes, and the relink that
+        follows can still fail (model not published, provider rate limited).
+        Keeping the value only in the caller's payload would discard it and
+        re-read the whole file on the next attempt, so it is persisted as soon
+        as it exists. Only an already-readable sidecar is updated: a payload
+        without ``file_path`` cannot be written back as valid metadata
+        (issue #1162).
+        """
+
+        try:
+            existing, should_skip = await MetadataManager.load_metadata(file_path)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("Unable to load sidecar for %s: %s", file_path, exc)
+            return
+
+        if existing is None or should_skip:
+            return
+
+        persisted = existing.to_dict()
+        unknown_fields = getattr(existing, "_unknown_fields", None)
+        if isinstance(unknown_fields, dict):
+            persisted.update(unknown_fields)
+        persisted["sha256"] = str(payload.get("sha256") or "")
+        persisted["hash_status"] = "completed"
+        try:
+            await MetadataManager.save_metadata(file_path, persisted)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("Unable to persist recovered hash for %s: %s", file_path, exc)
 
     async def _try_link_foreign_source(
         self,
@@ -643,6 +950,11 @@ class MetadataSyncService:
         model was linked and hydrated; False leaves the caller's not-found
         handling in charge.
         """
+        if is_empty_placeholder_hash(sha256):
+            # The zero-byte digest identifies no file. A repository that
+            # publishes a 0-byte upload "matches" it, so linking would attach
+            # that repository's card to an unrelated model (issue #1162).
+            return False
         if has_external_source(model_data):
             return False
         try:
@@ -712,7 +1024,19 @@ class MetadataSyncService:
         metadata = await metadata_loader(metadata_path)
 
         for key, value in updates.items():
-            if key == "tags" and isinstance(value, list):
+            if key == "quantization":
+                # Manual override (or its removal): normalize and tag the
+                # provenance so relinks/refreshes respect the user's choice.
+                value, source = _normalize_manual_quantization_update(
+                    value, file_path=file_path, metadata=metadata
+                )
+                # Sidecar convention: JSON null encodes checked-unavailable.
+                metadata["quantization"] = value
+                if source:
+                    metadata["quantization_source"] = source
+                else:
+                    metadata.pop("quantization_source", None)
+            elif key == "tags" and isinstance(value, list):
                 # Normalize tags: trim, lowercase, deduplicate
                 normalized = []
                 seen = set()
@@ -727,6 +1051,13 @@ class MetadataSyncService:
                 metadata[key].update(value)
             else:
                 metadata[key] = value
+
+        # `creator: null` means "remove the creator". Do not persist a null
+        # member: the picker and the metadata schema treat a missing creator as
+        # empty, and a literal null would leak into other readers.
+        civitai_payload = metadata.get("civitai")
+        if isinstance(civitai_payload, dict) and civitai_payload.get("creator") is None:
+            civitai_payload.pop("creator", None)
 
         await self._metadata_manager.save_metadata(file_path, metadata)
         await update_cache(file_path, file_path, metadata)

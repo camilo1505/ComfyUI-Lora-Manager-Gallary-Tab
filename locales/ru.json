@@ -156,7 +156,9 @@
             "embeddingNameCopied": "Синтаксис embedding скопирован",
             "modelNameCopied": "Имя модели скопировано",
             "sendCheckpointToWorkflow": "Отправить в ComfyUI",
-            "sendEmbeddingToWorkflow": "Отправить в ComfyUI"
+            "sendEmbeddingToWorkflow": "Отправить в ComfyUI",
+            "openInComfyUI": "Открыть в ComfyUI",
+            "copyWorkflowToClipboard": "Копировать workflow в буфер обмена"
         },
         "nsfw": {
             "matureContent": "Контент для взрослых",
@@ -188,7 +190,9 @@
         },
         "footer": {
             "versionCount": "{count} версий",
-            "viewAllVersions": "Показать все локальные версии"
+            "viewAllVersions": "Показать все локальные версии",
+            "quantManual": "Задано вручную — пересвязывание и повторное сканирование его не изменят",
+            "quantResetAuto": "Сбросить на «Авто»"
         }
     },
     "globalContextMenu": {
@@ -254,6 +258,8 @@
             "checkpoints": "Checkpoints",
             "embeddings": "Embeddings",
             "other": "Другое",
+            "workflows": "Workflows",
+            "wildcards": "Вайлдкарды",
             "statistics": "Статистика",
             "outputs": "Выводы"
         },
@@ -271,6 +277,7 @@
                 "loraName": "Имя файла LoRA",
                 "loraModel": "Название модели LoRA",
                 "prompt": "Промпт",
+                "triggerWords": "Триггерные слова",
                 "hash": "Хэш"
             }
         },
@@ -393,10 +400,19 @@
             "copied": "Путь настроек скопирован в буфер обмена: {{path}}",
             "clipboardFallback": "Путь настроек: {{path}}"
         },
+        "comfyuiNodes": {
+            "title": "Настройки узлов ComfyUI",
+            "description": "Настройки узлов доступны в настройках ComfyUI.",
+            "openButton": "Открыть настройки ComfyUI",
+            "modelNameDisplayLink": "Подписи узлов настраиваются отдельно в настройках узлов ComfyUI",
+            "openSucceeded": "Настройки ComfyUI открыты.",
+            "openFailed": "Не удалось открыть настройки ComfyUI. Сначала откройте ComfyUI."
+        },
         "sections": {
             "contentFiltering": "Фильтрация контента",
             "downloads": "Загрузки",
             "videoSettings": "Настройки видео",
+            "cardPreview": "Превью карточек",
             "layoutSettings": "Настройки макета",
             "licenseIcons": "Значки лицензии",
             "misc": "Разное",
@@ -418,9 +434,33 @@
         "nav": {
             "general": "Общее",
             "interface": "Интерфейс",
+            "comfyuiNodes": "Узлы ComfyUI",
             "library": "Библиотека",
             "organization": "Организация",
+            "about": "О программе",
             "modelPaths": "Пути к моделям"
+        },
+        "about": {
+            "environmentTitle": "Окружение",
+            "environmentDescription": "Версии, используемые LoRA Manager и ComfyUI.",
+            "copy": "Скопировать",
+            "appVersion": "LoRA Manager",
+            "comfyuiVersion": "ComfyUI",
+            "frontendVersion": "Фронтенд ComfyUI",
+            "pythonVersion": "Python",
+            "os": "ОС",
+            "browser": "Браузер",
+            "hint": "Прикладывайте эти сведения при сообщении о проблеме.",
+            "unavailable": "Недоступно",
+            "copySuccess": "Сведения об окружении скопированы",
+            "copyFailed": "Не удалось скопировать сведения об окружении",
+            "linksTitle": "Поддержка и ссылки",
+            "links": {
+                "reportIssue": "Сообщить о проблеме",
+                "wiki": "Wiki документации",
+                "github": "Репозиторий GitHub",
+                "discord": "Присоединиться к Discord"
+            }
         },
         "search": {
             "placeholder": "Поиск в настройках...",
@@ -448,6 +488,12 @@
         "videoSettings": {
             "autoplayOnHover": "Автовоспроизведение видео при наведении",
             "autoplayOnHoverHelp": "Воспроизводить превью видео только при наведении курсора"
+        },
+        "cardPreview": {
+            "cycleOnHover": "Переключать примеры изображений при наведении",
+            "cycleOnHoverHelp": "При наведении на изображение превью карточки по очереди показываются её примеры изображений. Наведение на верхнюю или нижнюю панель карточки не запускает смену, поэтому кнопки действий и подсказки остаются доступными. Выбранное изображение превью остаётся неизменным. На превью видео это не влияет.",
+            "cycleInterval": "Интервал переключения",
+            "cycleIntervalHelp": "Время между сменой примеров изображений при наведении на карточку."
         },
         "autoOrganizeExclusions": {
             "label": "Исключения автосортировки",
@@ -621,10 +667,6 @@
             "cardBlurAmountHelp": "Настройте интенсивность размытия наложений верхнего и нижнего колонтитулов на карточках моделей и рецептов (0 = без размытия, 20 = максимальное размытие)."
         },
         "folderSettings": {
-            "activeLibrary": "Активная библиотека",
-            "activeLibraryHelp": "Переключайтесь между настроенными библиотеками, чтобы обновить папки по умолчанию. Изменение выбора перезагружает страницу.",
-            "loadingLibraries": "Загрузка библиотек...",
-            "noLibraries": "Библиотеки не настроены",
             "defaultLoraRoot": "Корневая папка LoRA",
             "defaultLoraRootHelp": "Установить корневую папку LoRA по умолчанию для загрузок, импорта и перемещений",
             "defaultCheckpointRoot": "Корневая папка Checkpoint",
@@ -645,6 +687,16 @@
             "defaultControlnetRootHelp": "Установить корневую папку ControlNet по умолчанию для загрузок, импорта и перемещений",
             "enableOtherModels": "Управление другими моделями",
             "enableOtherModelsHelp": "Если выключено, папки VAE / Upscaler / Text Encoder / CLIP Vision / ControlNet не сканируются, страница «Другие модели» остаётся отключённой, а эти типы моделей нельзя загрузить.",
+            "enableWorkflows": "Управление workflow",
+            "enableWorkflowsHelp": "Если выключено, папка библиотеки workflow не сканируется, страница Workflows остаётся отключённой, а ресурсы Workflow с CivitAI нельзя связать или скачать.",
+            "enableWildcards": "Управление ресурсами вайлдкардов",
+            "enableWildcardsHelp": "Если выключено, папка библиотеки вайлдкардов не сканируется, а страница «Вайлдкарды» остаётся отключённой. Существующие ручные вайлдкарды и активированные ресурсы продолжают работать.",
+            "wildcardFolder": "Папка библиотеки вайлдкардов",
+            "wildcardFolderHelp": "Единственная папка, в которой сканируются ресурсы вайлдкардов Civitai и локальные. Управляется только LoRA Manager — как в режиме плагина, так и в автономном режиме.",
+            "wildcardFolderPlaceholder": "/path/to/wildcards-library",
+            "workflowFolder": "Папка библиотеки workflow",
+            "workflowFolderHelp": "Единственная папка, в которой сканируются JSON-файлы workflow ComfyUI. Управляется только LoRA Manager (не используется совместно с ComfyUI); изменения применяются сразу.",
+            "workflowFolderPlaceholder": "/path/to/workflows",
             "otherSubTypes": "Управляемые типы моделей",
             "otherSubTypesHelp": "Выберите, какие категории других моделей сканируются и отображаются на странице «Другие модели».",
             "subTypeVae": "VAE",
@@ -656,7 +708,11 @@
             "recipesPathHelp": "Дополнительный пользовательский каталог для сохранённых рецептов. Оставьте пустым, чтобы использовать папку recipes в первом корне LoRA.",
             "recipesPathPlaceholder": "/path/to/recipes",
             "recipesPathMigrating": "Перенос хранилища рецептов...",
-            "noDefault": "Не задано"
+            "noDefault": "Не задано",
+            "activeLibrary": "Активная библиотека",
+            "activeLibraryHelp": "Переключайтесь между настроенными библиотеками, чтобы обновить папки по умолчанию. Изменение выбора перезагружает страницу.",
+            "loadingLibraries": "Загрузка библиотек...",
+            "noLibraries": "Библиотеки не настроены"
         },
         "extraFolderPaths": {
             "title": "Дополнительные пути к папкам",
@@ -708,7 +764,16 @@
             "pathPlaceholder": "Введите путь...",
             "go": "Перейти",
             "emptyFolder": "Нет подпапок",
-            "loadError": "Не удалось загрузить каталог"
+            "loadError": "Не удалось загрузить каталог",
+            "newFolder": "Новая папка",
+            "newFolderPlaceholder": "Имя папки",
+            "create": "Создать",
+            "cancel": "Отмена",
+            "createError": "Не удалось создать папку",
+            "nameRequired": "Введите имя папки",
+            "nameInvalid": "Имя папки содержит недопустимые символы",
+            "alreadyExists": "Папка с таким именем уже существует",
+            "permissionDenied": "Доступ запрещён"
         },
         "pathValidation": {
             "valid": "Путь действителен",
@@ -720,6 +785,13 @@
         "priorityTags": {
             "title": "Приоритетные теги",
             "description": "Настройте порядок приоритетов тегов для каждого типа моделей (например, character, concept, style(toon|toon_style)).",
+            "unsortedFallback": {
+                "label": "Отправлять модели без совпадения с приоритетным тегом в одну папку",
+                "help": "Модели, теги которых не совпадают ни с одним приоритетным тегом, помещаются в одну папку вместо папки, созданной из {first_tag}. Модели без тегов не затрагиваются. По умолчанию выключено; существующие папки не меняются, пока модель не будет организована заново.",
+                "folderLabel": "Имя папки",
+                "folderHelp": "Используется вместо {first_tag}, если ни один приоритетный тег не совпал. С шаблоном по умолчанию {base_model}/{first_tag} получится {base_model}/<имя папки>. Оставьте пустым, чтобы сохранить текущее поведение.",
+                "folderPlaceholder": "unsorted"
+            },
             "placeholder": "character, concept, style(toon|toon_style)",
             "helpLinkLabel": "Открыть справку по приоритетным тегам",
             "modelTypes": {
@@ -753,10 +825,12 @@
                 "customTemplate": "Пользовательский шаблон"
             },
             "customTemplatePlaceholder": "Введите пользовательский шаблон (например, {base_model}/{author}/{first_tag})",
+            "workflowHint": "Применяется к загрузкам workflow и автоматической организации на странице Workflows.",
             "modelTypes": {
                 "lora": "LoRA",
                 "checkpoint": "Checkpoint",
-                "embedding": "Embedding"
+                "embedding": "Embedding",
+                "workflow": "Workflow"
             },
             "baseModelPathMappings": "Сопоставления путей базовых моделей",
             "baseModelPathMappingsHelp": "Настройте имена папок для конкретных базовых моделей (например, \"Flux.1 D\" → \"flux\")",
@@ -970,6 +1044,9 @@
                 "date": "Дате добавления",
                 "dateDesc": "Новейшим",
                 "dateAsc": "Старейшим",
+                "published": "Дате публикации",
+                "publishedDesc": "Новейшим",
+                "publishedAsc": "Старейшим",
                 "size": "Размеру файла",
                 "sizeDesc": "Наибольшим",
                 "sizeAsc": "Наименьшим",
@@ -1038,6 +1115,11 @@
             "checkUpdates": "Проверить обновления для выбранных",
             "moveAll": "Переместить все в папку",
             "autoOrganize": "Автоматически организовать выбранные",
+            "applyFilenameTemplate": "Применить шаблон имён файлов к выбранным моделям",
+            "filenameTemplateScope": {
+                "selected": "выбранным моделям",
+                "folder": "этой папке"
+            },
             "skipMetadataRefresh": "Пропустить обновление метаданных для выбранных",
             "resumeMetadataRefresh": "Возобновить обновление метаданных для выбранных",
             "setFavorite": "Добавить в избранное",
@@ -1082,6 +1164,7 @@
         "contextMenu": {
             "refreshMetadata": "Обновить данные CivitAI",
             "checkUpdates": "Проверить обновления",
+            "editPrecision": "Редактировать точность",
             "linkModel": "Связать модель",
             "linkCivitai": "Пересвязать с CivitAI",
             "linkModelSource": "Связать с источником модели",
@@ -1090,6 +1173,7 @@
             "copyRecipeSyntax": "Копировать синтаксис рецепта",
             "sendToWorkflowAppend": "Отправить в Workflow (Добавить)",
             "sendToWorkflowReplace": "Отправить в Workflow (Заменить)",
+            "sendImageToWorkflow": "Отправить изображение в Workflow",
             "openExamples": "Открыть папку примеров",
             "downloadExamples": "Загрузить примеры изображений",
             "downloadMissingExamples": "Скачать недостающие",
@@ -1114,11 +1198,25 @@
     "recipes": {
         "title": "Рецепты LoRA",
         "filter": {
+            "title": "Фильтр рецептов",
             "countTitle": "{name} — {count} рецепт(ов)"
+        },
+        "bulk": {
+            "noSelection": "Рецепты не выбраны"
+        },
+        "move": {
+            "failed": "Не удалось переместить рецепт(ы): {message}"
+        },
+        "deleteModal": {
+            "message": "Вы уверены, что хотите удалить этот рецепт?",
+            "note": "Удаление этого рецепта не затронет используемые в нём файлы LoRA.",
+            "deleting": "Удаление..."
         },
         "actions": {
             "sendCheckpoint": "Отправить в ComfyUI",
             "sendRecipe": "Отправить в ComfyUI",
+            "sendRecipeModes": "Отправить рецепт в workflow (клик: добавить, Shift+клик: заменить)",
+            "shareRecipe": "Поделиться рецептом",
             "copyRecipeSyntax": "Копировать синтаксис рецепта",
             "deleteRecipeWithShortcut": "Удалить рецепт (Del)"
         },
@@ -1208,6 +1306,8 @@
             },
             "download": "Скачать",
             "downloadLoraTooltip": "Скачать этот LoRA",
+            "sendLoraTooltip": "Отправить этот LoRA в ComfyUI",
+            "copyLoraSyntaxTooltip": "Копировать синтаксис этого LoRA",
             "preparingDownload": "Подготовка к скачиванию...",
             "reconnect": "Переподключить",
             "reconnectTooltip": "Переподключить к локальному LoRA",
@@ -1332,15 +1432,15 @@
             "finding": "Поиск дублирующихся рецептов...",
             "found": "Найдено {count} групп дубликатов",
             "noGroups": "Дубликатов с текущим критерием не найдено",
-            "keepLatest": "Оставить последние версии",
-            "deleteSelected": "Удалить выбранные",
             "includePromptLabel": "Учитывать промпт при поиске дубликатов",
             "basis": {
                 "loraCombo": "Критерий: комбинация LoRA",
                 "loraComboAndPrompt": "Критерий: комбинация LoRA + промпт",
                 "hintLoraCombo": "Рецепты с одинаковыми LoRA и одинаковой силой группируются вместе.",
                 "hintPromptIncluded": "Рецепты группируются только при одинаковых LoRA с одинаковой силой И одинаковом промпте."
-            }
+            },
+            "keepLatest": "Оставить последние версии",
+            "deleteSelected": "Удалить выбранные"
         },
         "contextMenu": {
             "copyRecipe": {
@@ -1350,6 +1450,9 @@
             "sendRecipe": {
                 "missingId": "Невозможно отправить рецепт: отсутствует ID рецепта",
                 "failed": "Не удалось отправить рецепт в workflow"
+            },
+            "sendImage": {
+                "missingImage": "Не удалось отправить изображение: у этого рецепта нет изображения предпросмотра"
             },
             "viewLoras": {
                 "missingId": "Невозможно просмотреть LoRAs: отсутствует ID рецепта",
@@ -1474,6 +1577,170 @@
             "openSettingsFolder": "Открыть папку настроек"
         }
     },
+    "wildcards": {
+        "title": "Вайлдкарды",
+        "loading": "Загрузка ресурсов вайлдкардов...",
+        "filter": {
+            "title": "Фильтр вайлдкардов"
+        },
+        "search": {
+            "resourceName": "Имя ресурса",
+            "wildcardKeys": "Ключи вайлдкардов"
+        },
+        "bulk": {
+            "noSelection": "Вайлдкарды не выбраны",
+            "activationSection": "Активация",
+            "activateAll": "Активировать выбранные",
+            "deactivateAll": "Деактивировать выбранные",
+            "updating": "Обновление {count} ресурсов вайлдкардов...",
+            "activated": "Активировано {count} ресурсов вайлдкардов.",
+            "deactivated": "Деактивировано {count} ресурсов вайлдкардов.",
+            "partial": "Обновлено ресурсов: {succeeded}; с ошибкой: {failed}. {message}",
+            "failed": "Не удалось обновить активацию вайлдкардов: {message}"
+        },
+        "modals": {
+            "bulkDelete": {
+                "title": "Удаление вайлдкардов",
+                "message": "Вы уверены, что хотите удалить выбранные вайлдкарды ({count})?",
+                "countMessage": "вайлдкардов будут удалены навсегда."
+            }
+        },
+        "standaloneNotice": "В автономном режиме можно управлять библиотекой и состоянием активации. Автодополнение вайлдкардов и раскрытие во время выполнения доступны только в режиме плагина ComfyUI.",
+        "disabled": {
+            "title": "Управление ресурсами вайлдкардов отключено",
+            "description": "Скачивайте наборы вайлдкардов с Civitai, импортируйте локальные файлы, просматривайте их содержимое и точно выбирайте, какие ключи вайлдкардов доступны ComfyUI.",
+            "enableButton": "Включить управление вайлдкардами",
+            "hint": "Файлы, уже помещённые в ручную папку вайлдкардов, продолжают работать, даже когда управление ресурсами отключено.",
+            "enableFailed": "Не удалось включить управление вайлдкардами: {message}"
+        },
+        "noPaths": {
+            "title": "Папка библиотеки вайлдкардов не настроена",
+            "description": "Выберите папку для скачанных и импортированных ресурсов вайлдкардов в разделе «Настройки > Библиотека».",
+            "openSettings": "Открыть настройки"
+        },
+        "card": {
+            "keys": "{count} ключей"
+        },
+        "actions": {
+            "details": "Подробности",
+            "activate": "Активировать",
+            "activateWithOptions": "Активировать...",
+            "deactivate": "Деактивировать"
+        },
+        "details": {
+            "keys": "Ключи вайлдкардов",
+            "filterKeys": "Фильтр ключей",
+            "expand": "Развернуть",
+            "collapse": "Свернуть",
+            "values": "Значения",
+            "valueCount": "{count} значений",
+            "selectKey": "Выберите ключ, чтобы просмотреть его значения.",
+            "loading": "Загрузка значений...",
+            "noValues": "У этого ключа нет значений.",
+            "loadFailed": "Не удалось загрузить значения.",
+            "noMatches": "Нет ключей вайлдкардов, соответствующих этому фильтру.",
+            "empty": "В этом ресурсе нет разобранных ключей вайлдкардов.",
+            "renderLimit": "Показано {shown} из {total} ключей. Уточните фильтр, чтобы сузить результаты.",
+            "copyKey": "Копировать ссылку на вайлдкард",
+            "copied": "Ссылка на вайлдкард скопирована",
+            "unreferenceableKey": "Невозможно сослаться: {reason}"
+        },
+        "activation": {
+            "settingsTitle": "Настройки активации",
+            "settingsDescription": "Настройте ключи, которые использует ComfyUI. Исходные файлы не изменяются.",
+            "keyPrefix": "Префикс ключа (необязательно)",
+            "namespacePlaceholder": "напр. characters/fantasy",
+            "keyPrefixHelp": "Добавляется к каждому ключу вайлдкарда, когда он активен. Оставьте пустым, чтобы сохранить исходные ключи.",
+            "keyLabel": "Ключ вайлдкарда",
+            "aliasHelp": "Меняет ключ, используемый ComfyUI, не изменяя скачанный файл.",
+            "referencePreview": "Предпросмотр ссылки",
+            "save": "Сохранить настройки",
+            "saveActivate": "Сохранить и активировать",
+            "failed": "Не удалось обновить настройки активации."
+        },
+        "messages": {
+            "activated": "Ресурс активирован.",
+            "settingsSaved": "Настройки активации сохранены.",
+            "deactivated": "Ресурс деактивирован.",
+            "unreferenceableKeys": "Некоторые ключи ({count}) невозможно использовать с синтаксисом __key__."
+        }
+    },
+    "workflows": {
+        "title": "Workflows",
+        "itemLabel": "Workflow",
+        "filter": {
+            "title": "Фильтр workflow"
+        },
+        "bulk": {
+            "noSelection": "Workflow не выбраны"
+        },
+        "contextMenu": {
+            "sendToComfy": "Открыть в ComfyUI",
+            "updateFromComfy": "Обновить из ComfyUI",
+            "copyWorkflow": "Копировать workflow",
+            "restoreDownloaded": "Восстановить загруженную версию",
+            "moveWorkflow": "Переместить workflow в папку",
+            "deleteWorkflow": "Удалить workflow"
+        },
+        "modals": {
+            "delete": {
+                "title": "Удалить workflow",
+                "message": "Вы уверены, что хотите удалить этот workflow и все связанные файлы?",
+                "failed": "Не удалось удалить workflow: {message}"
+            },
+            "move": {
+                "title": "Переместить workflow",
+                "bulkTitle": "Переместить {count} workflow",
+                "selectRoot": "Выберите корень workflow:",
+                "targetHint": "Выберите корневую папку workflow",
+                "noRoots": "Корень workflow не найден",
+                "failed": "Не удалось переместить workflow: {message}"
+            },
+            "bulkDelete": {
+                "title": "Удалить несколько workflow",
+                "message": "Вы уверены, что хотите удалить все выбранные workflow и связанные с ними файлы?",
+                "countMessage": "workflow будут удалены навсегда."
+            }
+        },
+        "relink": {
+            "success": "Workflow успешно пересвязан с CivitAI",
+            "civArchiveSuccess": "Workflow успешно пересвязан через CivitArchive"
+        },
+        "sendToComfy": {
+            "success": "Workflow отправлен в ComfyUI",
+            "failed": "Не удалось отправить workflow: {message}"
+        },
+        "restoreDownloaded": {
+            "title": "Восстановить загруженную версию?",
+            "message": "Локальные изменения будут отброшены, а workflow вернётся к загруженной версии.",
+            "confirmButton": "Восстановить",
+            "restoring": "Восстановление workflow...",
+            "success": "Workflow восстановлен до загруженной версии",
+            "failed": "Не удалось восстановить workflow: {message}"
+        },
+        "updateFromComfy": {
+            "success": "Workflow обновлён из ComfyUI",
+            "noChanges": "В ComfyUI нет изменений для записи обратно",
+            "cancelled": "Обновление отменено",
+            "failed": "Не удалось обновить из ComfyUI: {message}"
+        },
+        "copyWorkflow": {
+            "failed": "Не удалось скопировать workflow: {message}"
+        },
+        "disabled": {
+            "title": "Управление workflow отключено",
+            "description": "Включите, чтобы сканировать и управлять файлами workflow ComfyUI, сохранять их метаданные и превью CivitAI и отправлять их в работающий граф ComfyUI.",
+            "enableButton": "Включить Workflows",
+            "hint": "Вы сможете снова отключить эту функцию позже в разделе «Настройки > Библиотека».",
+            "enableFailed": "Не удалось включить Workflows"
+        },
+        "noPaths": {
+            "title": "Папка workflow не настроена",
+            "description": "Управление workflow включено, но папка workflow не настроена. Укажите папку workflow в разделе «Настройки → Библиотека» и перезагрузите эту страницу.",
+            "hint": "Папка библиотеки workflow отделена от встроенного списка workflow ComfyUI.",
+            "openSettings": "Открыть настройки"
+        }
+    },
     "sidebar": {
         "modelRoot": "Корень",
         "collapseAll": "Свернуть все папки",
@@ -1587,6 +1854,11 @@
         "scanFolder": "Сканировать эту папку",
         "scanFolderResult": {
             "missing": "Эта папка больше не существует на диске. Обновите боковую панель и повторите попытку."
+        },
+        "applyFilenameTemplate": "Применить шаблон имён файлов к этой папке",
+        "applyFilenameTemplateResult": {
+            "missing": "Эта папка больше не существует на диске. Обновите боковую панель и повторите попытку.",
+            "unsupported": "Шаблоны имён файлов недоступны на этой странице."
         },
         "switchToListView": "Переключить на вид списка",
         "switchToTreeView": "Переключить на древовидный вид",
@@ -1705,6 +1977,54 @@
         }
     },
     "modals": {
+        "autoOrganizePreview": {
+            "title": "Предпросмотр автоорганизации",
+            "scopeSelected": "Выбранные модели",
+            "scopeAll": "Все модели",
+            "scope": "Область: {scope} · {count} модел(ей)",
+            "previewNotice": "Только предпросмотр. Ни один файл не был перемещён, и ни одна папка не была очищена.",
+            "emptyPreview": "Для этого предпросмотра нет доступных моделей.",
+            "alreadyOrganized": "Все модели уже находятся в нужном расположении.",
+            "loadingTitle": "Расчёт предпросмотра...",
+            "loadingMessage": "Файлы не изменяются.",
+            "previewFailed": "Не удалось создать предпросмотр",
+            "retry": "Повторить",
+            "statWillMove": "Будет перемещено",
+            "statSkipped": "Пропущено",
+            "statIssues": "Проблемы",
+            "issuesWarning": "Ожидается, что {count} модел(ей) завершатся ошибкой; остальные модели всё равно будут обработаны.",
+            "detailsLabel": "Подробности предпросмотра",
+            "movesTab": "Перемещения ({count})",
+            "skippedTab": "Пропущено ({count})",
+            "issuesTab": "Проблемы ({count})",
+            "searchPlaceholder": "Поиск модели или пути...",
+            "from": "Откуда",
+            "to": "Куда",
+            "location": "Расположение",
+            "organizingWith": "Организация по:",
+            "flatStructureRule": "Плоская структура (корень библиотеки)",
+            "emptyMoves": "Нет моделей для перемещения.",
+            "emptySkipped": "Ни одна модель не будет пропущена.",
+            "emptyIssues": "Нет проблем для проверки.",
+            "emptySearch": "Нет результатов, соответствующих запросу.",
+            "replanNote": "При выполнении расчёт заново выполняется по актуальному состоянию библиотеки, поэтому фактические результаты могут отличаться от этого предпросмотра.",
+            "copyReport": "Скопировать отчёт",
+            "refresh": "Обновить предпросмотр",
+            "apply": "Организовать ({count})",
+            "noMoves": "Нет перемещений для применения",
+            "pageStatus": "{from}–{to} из {total}",
+            "reasons": {
+                "already_organized": "Уже организовано",
+                "no_file_path": "Нет пути к файлу",
+                "outside_roots": "Вне корней библиотеки",
+                "missing_metadata": "Нет метаданных",
+                "path_too_long": "Слишком длинный целевой путь",
+                "target_exists": "Целевой путь уже существует",
+                "planned_collision": "Конфликт запланированных перемещений",
+                "move_failed": "Перемещение не удалось",
+                "error": "Ошибка"
+            }
+        },
         "exclude": {
             "confirm": "Исключить"
         },
@@ -1756,6 +2076,8 @@
             "errors": {
                 "invalidUrl": "Неверный формат URL модели",
                 "noVersions": "Нет доступных версий для этой модели",
+                "linkedFileNotFound": "Файл {fileId} не найден в запрошенной версии модели.",
+                "linkedFileNotWeightFile": "Файл {fileId} не является загружаемым файлом модели.",
                 "mixedSources": "Нельзя смешивать URL-адреса CivitAI и Hugging Face / ModelScope в одном пакете.",
                 "noModelFiles": "В этом репозитории не найдено файлов моделей."
             },
@@ -1808,15 +2130,12 @@
             "title": "Исключить модель",
             "message": "Вы уверены, что хотите исключить эту модель? Исключенные модели не будут отображаться в поиске или списках моделей."
         },
-        "deleteDuplicateRecipes": {
-            "title": "Удалить дублирующиеся рецепты",
-            "message": "Вы уверены, что хотите удалить выбранные дублирующиеся рецепты?",
-            "countMessage": "рецептов будут удалены навсегда."
-        },
-        "deleteDuplicateModels": {
-            "title": "Удалить дублирующиеся модели",
-            "message": "Вы уверены, что хотите удалить выбранные дублирующиеся модели?",
-            "countMessage": "моделей будут удалены навсегда."
+        "deleteDuplicates": {
+            "title": "Удалить выбранные дубликаты",
+            "message": "Вы уверены, что хотите удалить выбранные дубликаты?",
+            "countMessage": "элементов будут удалены. Если восстановление доступно, будет предложено действие «Отменить».",
+            "emptyGroupsWarning": "Будут удалены все элементы в {count} группе(ах) дубликатов. В этих группах не останется ни одной копии.",
+            "emptyGroupsConfirm": "Я понимаю, что в этих группах не останется ни одной копии."
         },
         "clearCache": {
             "title": "Очистить файлы кэша",
@@ -1845,6 +2164,16 @@
         "filenameTemplateConfirm": {
             "titleApply": "Применить шаблон имён файлов к библиотеке?",
             "titleRevert": "Восстановить исходные имена файлов?",
+            "titleApplySelected": "Переименовать выбранные файлы?",
+            "titleApplyFolder": "Переименовать файлы в этой папке?",
+            "titleRevertSelected": "Восстановить исходные имена файлов выбранных моделей?",
+            "titleRevertFolder": "Восстановить исходные имена файлов в этой папке?",
+            "messageApplySelected": "Из {total} выбранных файлов {success} будут переименованы по шаблону имён файлов. {skipped} уже соответствуют или пропускаются; {failures} переименовать нельзя. Изменится относительный путь, который видит ComfyUI; исходное имя каждого файла сохраняется в метаданных модели.",
+            "messageApplyFolder": "Из {total} файлов в этой папке (включая подпапки) {success} будут переименованы по шаблону имён файлов. {skipped} уже соответствуют или пропускаются; {failures} переименовать нельзя. Изменится относительный путь, который видит ComfyUI; исходное имя каждого файла сохраняется в метаданных модели.",
+            "messageRevertSelected": "Шаблон имён файлов не настроен, поэтому вместо него будут восстановлены записанные исходные имена. Из {total} выбранных файлов {success} вернут исходное имя; {skipped} не имеют записанного исходного имени или уже совпадают; {failures} переименовать нельзя.",
+            "messageRevertFolder": "Шаблон имён файлов не настроен, поэтому вместо него будут восстановлены записанные исходные имена. Из {total} файлов в этой папке (включая подпапки) {success} вернут исходное имя; {skipped} не имеют записанного исходного имени или уже совпадают; {failures} переименовать нельзя.",
+            "renameCountButton": "Переименовать файлы ({count})",
+            "restoreCountButton": "Восстановить имена файлов ({count})",
             "revertButton": "Восстановить исходные имена файлов"
         },
         "sidecarMigrationConfirm": {
@@ -1993,6 +2322,7 @@
                 "editFileName": "Редактировать имя файла",
                 "editBaseModel": "Редактировать базовую модель",
                 "editVersionName": "Редактировать название версии",
+                "editPrecision": "Редактировать точность",
                 "viewOnCivitai": "Посмотреть на CivitAI",
                 "viewOnCivitaiText": "Посмотреть на CivitAI",
                 "viewOnHuggingFace": "Открыть Hugging Face",
@@ -2003,6 +2333,8 @@
                 "sendToWorkflow": "Отправить в ComfyUI",
                 "sendToWorkflowText": "Отправить в ComfyUI",
                 "copyHash": "Копировать хеш",
+                "calculateHash": "Вычислить хеш",
+                "retryHash": "Повторить",
                 "copyCivitaiId": "Копировать ID Civitai",
                 "civitaiIdCopied": "ID Civitai скопирован в буфер обмена",
                 "deleteModelWithShortcut": "Удалить модель (Del)"
@@ -2028,7 +2360,14 @@
                 "location": "Расположение",
                 "baseModel": "Базовая модель",
                 "size": "Размер",
+                "precision": "Точность",
+                "precisionAuto": "Авто",
+                "precisionManualHint": "Задано вручную — пересвязывание и повторное сканирование его не изменят",
                 "hashes": "Хэши",
+                "hashPending": "Ещё не вычислен",
+                "hashCalculating": "Вычисление...",
+                "hashFailed": "Не удалось вычислить",
+                "hashPendingHint": "Этот хеш SHA256 ещё не вычислен. У больших моделей хеш вычисляется по требованию, чтобы сканирование оставалось быстрым.",
                 "civitaiModelId": "ID модели",
                 "civitaiVersionId": "ID версии",
                 "unknown": "Неизвестно",
@@ -2039,7 +2378,35 @@
                 "aboutThisVersion": "Об этой версии",
                 "baseModelSearchPlaceholder": "Поиск базовой модели...",
                 "baseModelSuggested": "Предполагаемые",
-                "baseModelNoMatch": "Нет подходящих базовых моделей"
+                "baseModelNoMatch": "Нет подходящих базовых моделей",
+                "creator": "Автор",
+                "creatorAdd": "Добавить автора",
+                "creatorEdit": "Изменить автора",
+                "creatorSearchPlaceholder": "Ищите авторов или введите новое имя...",
+                "creatorLibraryHeader": "Авторы в вашей библиотеке",
+                "creatorMatchingHeader": "Подходящие авторы",
+                "creatorLibraryCount": "{count} в библиотеке",
+                "creatorCurrent": "Текущий: {name}",
+                "creatorCreate": "Создать «{name}»",
+                "creatorCreateAnnounce": "Нажмите Enter, чтобы создать {name}.",
+                "creatorNew": "Новый автор",
+                "creatorNoMatch": "Среди существующих авторов нет совпадения с «{name}»",
+                "creatorEmptyLibrary": "В вашей библиотеке пока нет авторов. Введите имя, чтобы добавить первого.",
+                "creatorModelCount": "{count} модел(ей)",
+                "creatorModelCountOne": "{count} модель",
+                "creatorMatchCount": "{count} совпадений",
+                "creatorMatchCountOne": "{count} совпадение",
+                "creatorShowing": "Показано {shown} из {total} — продолжайте вводить для уточнения",
+                "creatorRemove": "Удалить автора",
+                "creatorManual": "Вручную",
+                "creatorManualHint": "Добавлено вручную. Обновление метаданных не перезапишет значение.",
+                "creatorSaved": "Автор обновлён",
+                "creatorRemoved": "Автор удалён",
+                "creatorSaveFailed": "Не удалось обновить автора. Повторите попытку.",
+                "creatorLoadFailed": "Не удалось загрузить авторов. Вы всё равно можете ввести новое имя.",
+                "creatorTooLong": "Имя автора слишком длинное (не более 64 символов)",
+                "creatorLoading": "Загрузка авторов...",
+                "creatorKeyboardHint": "↑↓ навигация · ↵ выбор · esc отмена"
             },
             "notes": {
                 "saved": "Заметки успешно сохранены",
@@ -2088,6 +2455,7 @@
             "description": {
                 "noDescription": "Описание модели недоступно",
                 "failedToLoad": "Не удалось загрузить описание модели",
+                "offline": "Описание хранится вместе с файлом модели, который находится на недоступном диске. Подключите диск снова, чтобы прочитать его.",
                 "editTitle": "Редактировать описание модели",
                 "validation": {
                     "cannotBeEmpty": "Описание не может быть пустым"
@@ -2120,6 +2488,10 @@
                 "noReLicense": "Требуются те же права",
                 "restrictionsLabel": "Лицензионные ограничения"
             },
+            "notices": {
+                "offline": "Диск с этой моделью недоступен. Показаны кэшированные данные — операции с файлами и редактирование недоступны до повторного подключения.",
+                "partial": "Не удалось прочитать файл метаданных модели. Показаны кэшированные данные — описание, примеры изображений и аватар автора могут быть недоступны."
+            },
             "loading": {
                 "exampleImages": "Загрузка примеров изображений...",
                 "description": "Загрузка описания модели...",
@@ -2151,7 +2523,8 @@
                 "nsfwX": "Контент с рейтингом X",
                 "nsfwXxx": "Контент с рейтингом XXX",
                 "layoutGallery": "Галерея",
-                "layoutList": "Список"
+                "layoutList": "Список",
+                "sendImage": "Отправить изображение в Workflow"
             },
             "versions": {
                 "heading": "Версии модели",
@@ -2255,7 +2628,8 @@
             "copyReport": "Копировать отчет",
             "downloadCsv": "Скачать CSV",
             "columnModelName": "Имя модели",
-            "columnError": "Ошибка"
+            "columnError": "Ошибка",
+            "rateLimitedNotice": "Получение прервано: достигнут лимит запросов у поставщика метаданных. Повторно запустите «Получить метаданные с CivitAI» позже, чтобы повторить оставшиеся модели."
         },
         "downloadBatchSummary": {
             "title": "Сводка пакетной загрузки",
@@ -2271,6 +2645,16 @@
             "close": "Закрыть",
             "copyReport": "Скопировать отчёт",
             "retryFailed": "Повторить неудачные ({count})"
+        },
+        "deleteDuplicateRecipes": {
+            "title": "Удалить дублирующиеся рецепты",
+            "message": "Вы уверены, что хотите удалить выбранные дублирующиеся рецепты?",
+            "countMessage": "рецептов будут удалены навсегда."
+        },
+        "deleteDuplicateModels": {
+            "title": "Удалить дублирующиеся модели",
+            "message": "Вы уверены, что хотите удалить выбранные дублирующиеся модели?",
+            "countMessage": "моделей будут удалены навсегда."
         },
         "linkHuggingFace": {
             "title": "Связать с HuggingFace",
@@ -2313,6 +2697,10 @@
             "title": "Инициализация менеджера других моделей",
             "message": "Сканирование и построение кэша моделей. Это может занять несколько минут..."
         },
+        "workflows": {
+            "title": "Инициализация менеджера workflow",
+            "message": "Сканирование и построение кэша workflow. Это может занять несколько минут..."
+        },
         "recipes": {
             "title": "Инициализация менеджера рецептов",
             "message": "Загрузка и обработка рецептов. Это может занять несколько минут..."
@@ -2348,13 +2736,65 @@
                 "description": "Нажмите Ctrl+F (Cmd+F на Mac) для быстрого поиска в текущем представлении.",
                 "alt": "Быстрый поиск"
             }
+        },
+        "error": {
+            "title": "Ошибка инициализации",
+            "message": "При сканировании библиотеки моделей произошла ошибка.",
+            "retry": "Повторить"
+        }
+    },
+    "firstRun": {
+        "title": "Добро пожаловать в LoRA Manager",
+        "description": "Перед началом работы LoRA Manager просканирует вашу библиотеку моделей и создаст sidecar-файлы метаданных. Это одноразовый шаг; его длительность зависит от размера библиотеки и скорости диска.",
+        "libraries": {
+            "loras": "LoRAs",
+            "checkpoints": "Checkpoints",
+            "embeddings": "Embeddings",
+            "other": "Другие модели"
+        },
+        "language": {
+            "label": "Язык"
+        },
+        "libraryStats": "{count} модел(ей) · {size}",
+        "rootMissing": "Папка не найдена",
+        "estimate": "Около {count} модел(ей) ({size}) — примерное время сканирования ~{minutes} мин, в зависимости от размера библиотеки и скорости диска.",
+        "noRoots": {
+            "plugin": "Доступные папки моделей не найдены. Откройте «Настройки», укажите каталоги моделей и перезагрузите страницу.",
+            "standalone": "Доступные папки моделей не найдены. Отредактируйте folder_paths в settings.json и перезапустите сервер."
+        },
+        "sidecar": {
+            "title": "Хранение метаданных",
+            "alongside": {
+                "label": "Рядом с файлами моделей (рекомендуется)",
+                "description": "Файлы метаданных .json хранятся рядом с каждым файлом модели и перемещаются вместе с ним."
+            },
+            "centralized": {
+                "label": "Централизованный каталог",
+                "description": "Метаданные хранятся в отдельном каталоге, поэтому папки моделей остаются чистыми.",
+                "pathPlaceholder": "Каталог централизованного хранения метаданных"
+            }
+        },
+        "actions": {
+            "start": "Начать сканирование",
+            "defer": "Позже"
+        },
+        "errors": {
+            "loadFailed": "Не удалось загрузить сведения о библиотеке.",
+            "pathRequired": "Укажите каталог для централизованного хранения метаданных.",
+            "startFailed": "Не удалось запустить сканирование."
         }
     },
     "duplicates": {
         "found": "Найдено {count} групп дубликатов",
+        "deleting": "Удаление {count} выбранных элементов...",
+        "keepLatest": "Оставить последние версии",
+        "keepThis": "Оставить этот элемент",
+        "keepThisTooltip": "Оставить этот элемент и выбрать остальные дубликаты в его группе для удаления. Элементы не будут удалены, пока вы не подтвердите действие.",
+        "noGroups": "Групп дубликатов не осталось",
         "showNotification": "Показать уведомление о дубликатах",
         "deleteSelected": "Удалить выбранные",
         "exitMode": "Выйти из режима",
+        "exitDuplicates": "Выйти из дубликатов",
         "help": {
             "identicalHashes": "Идентичные хеши означают идентичные файлы моделей, даже если у них разные названия или превью.",
             "keepOne": "Оставьте только одну версию (предпочтительно с лучшими метаданными/превью) и безопасно удалите остальные."
@@ -2389,6 +2829,12 @@
             "embeddingFailed": "Не удалось добавить embedding",
             "promptSent": "Промпт отправлен в workflow",
             "promptFailed": "Не удалось отправить промпт",
+            "imageSourceMissing": "Источник изображения не указан",
+            "noImageTargets": "В Workflow нет совместимых целевых узлов для изображений.\nЩёлкните правой кнопкой мыши по узлу Load Image в ComfyUI → Mark as → Send Image Target",
+            "imageSent": "Изображение отправлено в Workflow",
+            "imageSendFailed": "Не удалось отправить изображение в Workflow: {message}",
+            "imageSending": "Отправка изображения в Workflow...",
+            "imageDownloading": "Загрузка изображения и отправка в Workflow...",
             "nodeTypeExcluded": "Тип узла \"{type}\" исключён из целей отправки"
         },
         "nodeSelector": {
@@ -2396,8 +2842,10 @@
             "lora": "LoRA",
             "embedding": "Embedding",
             "prompt": "Промпт",
+            "image": "Изображение",
             "replace": "Заменить",
             "append": "Добавить",
+            "send": "Отправить",
             "selectTargetNode": "Выберите целевой узел",
             "sendToAll": "Отправить во все",
             "excludeNodeType": "Больше не предлагать этот тип узла"
@@ -2420,12 +2868,21 @@
         "title": "Справка и учебные материалы",
         "tabs": {
             "gettingStarted": "Начало работы",
-            "updateVlogs": "Видео обновлений",
+            "updates": "Обновления",
             "documentation": "Документация",
-            "shortcuts": "Горячие клавиши"
+            "shortcuts": "Горячие клавиши",
+            "updateVlogs": "Видео обновлений"
         },
         "gettingStarted": {
             "title": "Начало работы с LoRA Manager",
+            "stepsTitle": "Первые шаги",
+            "steps": {
+                "configure": "Настройте папки моделей и добавьте ключ API CivitAI, если планируете скачивать модели.",
+                "find": "Найдите модель, просматривая папки или выполняя поиск по имени, тегам и триггерным словам.",
+                "send": "Используйте «Отправить в ComfyUI» или скопируйте синтаксис LoRA в совместимый узел LoRA Manager.",
+                "refresh": "Используйте «Обновить» после изменения файлов вне LoRA Manager; перестраивайте кэш только при несоответствиях."
+            },
+            "readGuide": "Открыть руководство по началу работы",
             "replayTutorial": "Повторить обучение"
         },
         "shortcuts": {
@@ -2450,7 +2907,6 @@
                 "closeModal": "Закрыть модальное окно / панель",
                 "openShortcuts": "Открыть эту панель горячих клавиш",
                 "refresh": "Обновить список моделей",
-                "fetchMetadata": "Получить метаданные с CivitAI (только на страницах моделей)",
                 "downloadModel": "Загрузить модель (только на страницах моделей)",
                 "toggleBulkMode": "Переключить массовый режим",
                 "selectAll": "Выбрать все видимые модели",
@@ -2465,21 +2921,36 @@
                 "deleteEntry": "Удалить",
                 "cycleMedia": "Переключение медиа ([ / ] в галерее витрины)",
                 "swipeTouch": "Переключение медиа на сенсорных устройствах",
-                "closeViewer": "Закрыть окно просмотра"
+                "closeViewer": "Закрыть окно просмотра",
+                "fetchMetadata": "Получить метаданные с CivitAI (только на страницах моделей)"
             }
         },
         "updateVlogs": {
             "title": "Последние обновления",
             "watchOnYouTube": "Смотреть на YouTube",
             "playlistTitle": "Плейлист обновлений LoRA Manager",
-            "playlistDescription": "Смотрите все видео обновлений, демонстрирующие новейшие функции и улучшения."
+            "playlistDescription": "Смотрите все видео обновлений, демонстрирующие новейшие функции и улучшения.",
+            "releaseNotes": "Читать примечания к выпуску на GitHub"
         },
         "documentation": {
             "title": "Документация",
-            "general": "Общие",
+            "startSupport": "Начало работы и поддержка",
+            "workingWithAssets": "Работа с ресурсами",
+            "integrationConfiguration": "Интеграция и настройка",
+            "gettingStarted": "Начало работы",
+            "faq": "FAQ",
             "troubleshooting": "Устранение неполадок",
-            "modelManagement": "Управление моделями",
+            "modelLibrary": "Библиотека моделей",
+            "downloadsOrganization": "Загрузка и организация моделей",
             "recipes": "Рецепты",
+            "workflowLibrary": "Библиотека Workflow",
+            "comfyuiIntegration": "Интеграция с ComfyUI",
+            "configuration": "Настройка",
+            "loraSyntax": "Синтаксис LoRA и дубликаты имён файлов",
+            "browserExtension": "Расширение LM Civitai",
+            "browseAll": "Просмотреть всю документацию",
+            "general": "Общие",
+            "modelManagement": "Управление моделями",
             "settings": "Настройки и конфигурация",
             "extensions": "Расширения",
             "newBadge": "НОВОЕ"
@@ -2609,8 +3080,11 @@
             "downloadSkippedByBaseModel": "Загрузка пропущена, потому что базовая модель {baseModel} исключена",
             "autoOrganizeSuccess": "Автоматическая организация успешно завершена для {count} {type}",
             "autoOrganizePartialSuccess": "Автоматическая организация завершена: перемещено {success}, не удалось {failures} из {total} моделей",
+            "autoOrganizeProgressUnavailable": "Автоматическая организация завершена: перемещено {success}, не удалось {failures} из {total} моделей; прогресс в реальном времени был недоступен",
             "autoOrganizeFailed": "Ошибка автоматической организации: {error}",
             "filenameTemplateSuccess": "Шаблон имён файлов успешно применён для {count} {type}",
+            "filenameTemplateScopedSuccess": "Переименовано файлов: {count}",
+            "filenameTemplateNothingToRename": "Переименовывать нечего: файлы в выбранной области уже соответствуют шаблону или не имеют записанного исходного имени",
             "filenameTemplatePartialSuccess": "Шаблон имён файлов применён: переименовано {success}, не удалось {failures} из {total} моделей",
             "filenameTemplateFailed": "Не удалось применить шаблон имён файлов: {error}",
             "noModelsSelected": "Модели не выбраны"
@@ -2635,6 +3109,8 @@
             "noRecipeId": "ID рецепта недоступен",
             "sendToWorkflowFailed": "Не удалось отправить рецепт в workflow: {message}",
             "copyFailed": "Ошибка копирования синтаксиса рецепта: {message}",
+            "copyLoraFailed": "Ошибка копирования синтаксиса LoRA: {message}",
+            "sendLoraFailed": "Не удалось отправить LoRA в workflow: {message}",
             "createError": "Ошибка при создании рецепта: {message}",
             "createFailed": "Не удалось создать рецепт: {error}",
             "createMissingData": "Отсутствуют необходимые данные для создания рецепта",
@@ -2728,6 +3204,8 @@
             "nameUpdateFailed": "Не удалось обновить название модели",
             "baseModelUpdated": "Базовая модель успешно обновлена",
             "baseModelUpdateFailed": "Не удалось обновить базовую модель",
+            "precisionUpdated": "Точность успешно обновлена",
+            "precisionUpdateFailed": "Не удалось обновить точность",
             "baseModelNotSelected": "Пожалуйста, выберите базовую модель",
             "bulkBaseModelUpdating": "Обновление базовой модели для {count} моделей...",
             "bulkBaseModelUpdateSuccess": "Базовая модель успешно обновлена для {count} моделей",
@@ -2794,12 +3272,12 @@
             "compactModeToggled": "Компактный режим {state}",
             "settingSaveFailed": "Не удалось сохранить настройку: {message}",
             "displayDensitySet": "Плотность отображения установлена на {density}",
-            "libraryLoadFailed": "Не удалось загрузить библиотеки: {message}",
-            "libraryActivateFailed": "Не удалось активировать библиотеку: {message}",
             "languageChangeFailed": "Не удалось изменить язык: {message}",
             "cacheCleared": "Файлы кэша успешно очищены. Кэш будет пересобран при следующем действии.",
             "cacheClearFailed": "Не удалось очистить кэш: {error}",
-            "cacheClearError": "Ошибка очистки кэша: {message}"
+            "cacheClearError": "Ошибка очистки кэша: {message}",
+            "libraryLoadFailed": "Не удалось загрузить библиотеки: {message}",
+            "libraryActivateFailed": "Не удалось активировать библиотеку: {message}"
         },
         "filters": {
             "applied": "{message}",
@@ -2870,8 +3348,8 @@
             "deleteError": "Ошибка: {message}",
             "deleteSuccess": "Успешно удалено {count} {type}",
             "deleteFailed": "Не удалось удалить {type}: {message}",
-            "deletePartialFailed": "[TODO: Translate] Failed to delete {failed} selected {type}: {message}",
-            "cacheUpdateFailed": "[TODO: Translate] The files were deleted but the library cache could not be updated. Run Rebuild Cache to refresh the list."
+            "deletePartialFailed": "Не удалось удалить {failed} выбранных {type}: {message}",
+            "cacheUpdateFailed": "Файлы удалены, но кэш библиотеки обновить не удалось. Запустите «Перестроить кэш», чтобы обновить список."
         },
         "controls": {
             "reloadFailed": "Не удалось перезагрузить {pageType}: {message}",
@@ -2884,7 +3362,7 @@
             "contentRatingFailed": "Не удалось установить рейтинг контента: {message}",
             "relinkSuccess": "Модель успешно пересвязана с CivitAI",
             "relinkFailed": "Ошибка: {message}",
-            "linkHfSuccess": "Модель успешно связана с HuggingFace",
+            "linkHfSuccess": "Модель успешно связана с источником модели",
             "linkHfFailed": "Ошибка: {message}",
             "linkCivArchSuccess": "Модель успешно пересвязана через CivitArchive",
             "fetchMetadataFirst": "Пожалуйста, сначала получите метаданные с CivitAI",
@@ -2928,9 +3406,12 @@
             "refreshFailed": "Не удалось {action} {type}s",
             "metadataRefreshed": "Метаданные успешно обновлены",
             "metadataRefreshFailed": "Не удалось обновить метаданные: {message}",
+            "hashCalculated": "Хеш SHA256 успешно вычислен",
+            "hashCalculationFailed": "Не удалось вычислить хеш: {message}",
             "metadataUpdateComplete": "Обновление метаданных завершено",
             "operationCancelled": "Операция отменена пользователем",
             "operationCancelledPartial": "Операция отменена. Обработано {success} элементов.",
+            "metadataFetchRateLimited": "Получение метаданных прервано из-за ограничения частоты запросов — обновлено {success} из {total}, ошибок: {failed}, пропущено: {skipped}. Повторите получение с CivitAI позже, чтобы обработать остальные модели.",
             "metadataFetchFailed": "Не удалось получить метаданные: {message}",
             "bulkMetadataCompleteAll": "Успешно обновлены все {count} {type}s",
             "bulkMetadataCompletePartial": "Обновлено {success} из {total} {type}s",
@@ -3061,6 +3542,12 @@
             "content": "Сканирование и управление файлами VAE, Upscaler, Text Encoder, CLIP Vision и ControlNet, а также загрузка их с CivitAI — всё на одной отдельной странице.",
             "enable": "Включить другие модели",
             "openSettings": "Открыть настройки"
+        },
+        "bulkFetchPrompt": {
+            "title": "Вдохните жизнь в свою библиотеку",
+            "content": "При первом сканировании найдено {count} модел(ей) без метаданных. Получите их сведения с CivitAI, чтобы добавить изображения превью, описания и триггерные слова.",
+            "fetch": "Получить метаданные",
+            "later": "Может быть, позже"
         },
         "pager": {
             "previous": "Предыдущее уведомление",

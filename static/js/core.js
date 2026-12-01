@@ -118,7 +118,7 @@ export class AppCore {
     initializePageFeatures() {
         const pageType = this.getPageType();
         
-        if (['loras', 'recipes', 'checkpoints', 'embeddings', 'outputs', 'other'].includes(pageType)) {
+        if (['loras', 'recipes', 'checkpoints', 'embeddings', 'outputs', 'other', 'workflows', 'wildcards'].includes(pageType)) {
             this.initializeContextMenus(pageType);
             initializeInfiniteScroll(pageType);
         }

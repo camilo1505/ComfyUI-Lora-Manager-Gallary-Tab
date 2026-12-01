@@ -28,6 +28,8 @@ PREVIEW_EXTENSIONS = [
     ".preview.jpeg",
     ".preview.jpg",
     ".preview.mp4",
+    ".preview.gif",
+    ".preview.webm",
     ".png",
     ".jpeg",
     ".jpg",
@@ -152,6 +154,8 @@ def folder_path_schema() -> List[Dict[str, Any]]:
         {"key": key, "category": "core", "sub_type": None}
         for key in CORE_FOLDER_PATH_KEYS
     ]
+    # The workflow library is a single top-level setting (workflow_path), not
+    # a folder_paths category, so it is edited in Settings > Library instead.
     schema.extend(
         {"key": folder_key, "category": "other", "sub_type": sub_type}
         for folder_key, sub_type in OTHER_MODEL_FOLDER_SUBTYPES.items()
@@ -187,6 +191,9 @@ VALID_OTHER_CIVITAI_TYPES = {
     "controlnet",
     "other",
 }
+# CivitAI model.type values that map onto the workflow library (lowercased).
+# ComfyWorkflows is retired on CivitAI but grandfathered models still carry it.
+WORKFLOW_CIVITAI_TYPES = frozenset({"workflows", "comfyworkflows"})
 # CivitAI model.type -> internal sub_type for the "other" model page.
 CIVITAI_TYPE_TO_OTHER_SUB_TYPE = {
     "vae": "vae",
@@ -219,6 +226,7 @@ CIVITAI_USER_MODEL_TYPES = [
     *VALID_LORA_TYPES,
     "textualinversion",
     "checkpoint",
+    "wildcards",
     *sorted(VALID_OTHER_CIVITAI_TYPES),
 ]
 
@@ -304,10 +312,18 @@ DEFAULT_PRIORITY_TAG_CONFIG = {
 # "other" entry, so {first_tag} would resolve to an arbitrary CivitAI tag and
 # scatter files into unstable folders. Users can still opt in to a template by
 # writing "other" into download_path_templates in settings.json.
+#
+# Workflows get a single level on purpose: workflow management is opt-in and
+# existing libraries are flat, so the first enabled download organizes by the
+# resolved base model without scattering files over CivitAI tags, which local
+# (non-CivitAI) workflows usually do not have. The same template drives
+# Auto-Organize on the Workflows page.
 DEFAULT_DOWNLOAD_PATH_TEMPLATES: Dict[str, str] = {
     "lora": "{base_model}/{first_tag}",
     "checkpoint": "{base_model}/{first_tag}",
     "embedding": "{base_model}/{first_tag}",
+    "workflow": "{base_model}",
+    "wildcard": "",
     "other": "",
 }
 
